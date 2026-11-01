@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { validAgent, trustProblems, agentBase, arrange, needsYou, hasContext, isQuestion, dueBucket, dueLabel, sections, applyChanges, whoLabel, notesFromChanges, dueTodayNotes, baseUrl } from "../src/model.ts";
+import { validAgent, trustProblems, agentBase, arrange, needsYou, hasContext, isQuestion, dueBucket, dueLabel, sections, applyChanges, whoLabel, notesFromChanges, dueTodayNotes, baseUrl, listTargets } from "../src/model.ts";
 import type { Item, ListInfo, Change } from "../src/model.ts";
 
 const now = new Date(2026, 9, 11, 14, 0);   // Sun 11 Oct 2026, 14:00 local
@@ -175,4 +175,9 @@ console.log("MODEL OK");
   const merged = mergeFound(prev, [f("A", "shop"), f("A", "new")], ["A"]);
   assert.deepEqual(merged.map((x) => x.base + ":" + x.list.name), ["B:garden", "A:new", "A:shop"], "A replaces its own lists; B, not answering, keeps its copy");
   assert.deepEqual(mergeFound(prev, [], ["B"]).map((x) => x.list.name), ["old", "shop"], "a computer that answered with no lists has none");
+
+  const tf = (b: string, machine: string, mesh: string) => ({ base: b, machine, list: { mesh } });
+  assert.deepEqual(listTargets([tf("A", "crib", "office"), tf("B", "pi", "home"), tf("A", "crib", "office")]),
+    [{ base: "B", machine: "pi", mesh: "home" }, { base: "A", machine: "crib", mesh: "office" }], "one per computer, by mesh");
+  assert.deepEqual(listTargets([]), [], "no lists: nowhere known to make one");
 }

@@ -323,3 +323,17 @@ export function mergeFound<T extends { base: string; list: { mesh: string; title
   const out = [...prev.filter((f) => !ok.has(f.base)), ...fresh];
   return out.sort((a, b) => a.list.mesh.localeCompare(b.list.mesh) || (a.list.title || a.list.name).localeCompare(b.list.title || b.list.name));
 }
+
+/** Where a new list can be made: one entry per computer already keeping lists, with its mesh (a
+ *  list is made on the mesh the request comes from, so the computer's address decides it). */
+export interface ListTarget { base: string; machine: string; mesh: string }
+export function listTargets(found: { base: string; machine: string; list: { mesh: string } }[]): ListTarget[] {
+  const seen = new Set<string>();
+  const out: ListTarget[] = [];
+  for (const f of found) {
+    if (seen.has(f.base)) continue;
+    seen.add(f.base);
+    out.push({ base: f.base, machine: f.machine, mesh: f.list.mesh });
+  }
+  return out.sort((a, b) => a.mesh.localeCompare(b.mesh) || a.machine.localeCompare(b.machine));
+}

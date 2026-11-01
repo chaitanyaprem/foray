@@ -39,6 +39,8 @@ export interface WhoAmI { name: string; mesh: string; local: boolean; can_write:
 export const api = {
   whoami: (b: string) => req<WhoAmI>(b, "/v1/whoami", {}, 5000),
   lists: (b: string) => req<{ machine: string; lists: ListInfo[] }>(b, "/v1/lists", {}, 5000),
+  // A new list, on the mesh this phone reaches that computer through. 409: the name is taken.
+  createList: (b: string, title: string) => req<ListInfo>(b, "/v1/lists", { method: "POST", body: { title } }),
   context: (b: string, l: string) => req<ListContext>(b, `/v1/lists/${enc(l)}/context`),
   setContext: (b: string, l: string, c: { place: string; language: string; currency: string; notes: string; helpers: { agent: string; for?: string }[] }) =>
     req<ListContext>(b, `/v1/lists/${enc(l)}/context`, { method: "PUT", body: c }),

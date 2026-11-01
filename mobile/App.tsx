@@ -16,7 +16,7 @@ import { checkAll, findLists, Found } from "./src/poll";
 import { enqueue, flush, makeOp, offline, pending, sendOp } from "./src/outbox";
 import { registerBackground } from "./src/background";
 import { findAgents } from "./src/agents";
-import { Item, ListInfo, ListContext, State, applyChanges, dueBucket, dueLabel, whoLabel, hasContext, isQuestion, validAgent, trustProblems, Helper, arrange, SORTS, GROUPS, SortBy, GroupBy, HELP_KINDS, baseUrl, itemRef, parseForayLink, NewOp, OutOp, withOutbox, mergeFound, isUnsentId } from "./src/model";
+import { Item, ListInfo, ListContext, State, applyChanges, dueBucket, dueLabel, whoLabel, hasContext, isQuestion, validAgent, trustProblems, Helper, arrange, SORTS, GROUPS, SortBy, GroupBy, HELP_KINDS, baseUrl, itemRef, parseForayLink, NewOp, OutOp, withOutbox, mergeFound, isUnsentId, listTargets, ListTarget } from "./src/model";
 
 // The Shrooms palette, dark like the Basecamp view and the Shrooms app. Colour carries meaning:
 // phosphor = primary / done, amber = overdue or needs attention, rust = errors, violet = the
@@ -200,11 +200,64 @@ function Main() {
             })}
           </View>
         ))}
+        {found.length > 0 && <NewList targets={listTargets(found).filter((t) => !stale.has(t.base))} showMesh={byMesh.size > 1}
+          onMade={(base, list) => { setOpen({ base, list }); setOpenItem(null); }} />}
         {unreachable.length > 0 && found.length > 0 && <Text style={s.hint}>Not answering right now: {unreachable.join(", ")}</Text>}
       </ScrollView>
       <Modal visible={settings} animationType="slide" onRequestClose={() => setSettings(false)}>
         <Settings onClose={() => { setSettings(false); refresh(); }} />
       </Modal>
+    </View>
+  );
+}
+
+// "+ New list": a title, and where when lists come from more than one computer. Made on the mesh
+// the chosen computer is reached through (POST /v1/lists), then opened. Needs that computer to
+// answer now: unlike items, a new list isn't queued.
+function NewList({ targets, showMesh, onMade }: { targets: ListTarget[]; showMesh: boolean; onMade: (base: string, list: ListInfo) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [where, setWhere] = useState(0);
+  const [busy, setBusy] = useState(false);
+  if (!editing) return (
+    <Pressable hitSlop={8} onPress={() => setEditing(true)}><Text style={s.headerLink}>+ New list</Text></Pressable>
+  );
+  const t = targets[Math.min(where, targets.length - 1)];
+  const label = (x: ListTarget) => showMesh ? `${cap(x.mesh)} · ${x.machine}` : x.machine;
+  const make = async () => {
+    const tt = title.trim();
+    if (!tt || !t) return;
+    setBusy(true);
+    try {
+      const list = await api.createList(t.base, tt);
+      setEditing(false); setTitle("");
+      onMade(t.base, list);
+    } catch (e: any) {
+      const msg = e instanceof ApiError && e.status === 409 ? "There's already a list with that name. Try another title."
+        : e instanceof ApiError && e.status === 403 ? "That computer doesn't know this phone, so it can't make a list for it."
+        : e?.message || "Couldn't make the list.";
+      Alert.alert("No new list", msg);
+    } finally { setBusy(false); }
+  };
+  return (
+    <View style={s.card}>
+      <Text style={s.cardTitle}>New list</Text>
+      <TextInput style={[s.input, { marginTop: 10 }]} value={title} onChangeText={setTitle} placeholder="Title, e.g. Weekend shopping" placeholderTextColor={C.faint}
+        autoFocus onSubmitEditing={make} />
+      {targets.length > 1 && (
+        <View style={[s.chips, { marginTop: 10 }]}>
+          {targets.map((x, i) => (
+            <Pressable key={x.base} style={[s.chip, i === where && s.chipOn]} onPress={() => setWhere(i)}><Text style={s.chipT}>{label(x)}</Text></Pressable>
+          ))}
+        </View>
+      )}
+      {targets.length === 0 && <Text style={[s.hint, { marginTop: 10 }]}>None of the computers keeping your lists is answering right now.</Text>}
+      <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
+        <Pressable onPress={make} disabled={busy || !title.trim() || !t} style={[s.primaryBtn, { flex: 1 }, (busy || !title.trim() || !t) && { opacity: 0.5 }]}>
+          <Text style={s.primaryBtnT}>{busy ? "Making…" : "Make the list"}</Text>
+        </Pressable>
+        <Pressable onPress={() => { setEditing(false); setTitle(""); }} style={[s.chip, { justifyContent: "center", paddingHorizontal: 16 }]}><Text style={s.chipT}>Cancel</Text></Pressable>
+      </View>
     </View>
   );
 }
