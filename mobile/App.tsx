@@ -10,7 +10,7 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import * as Notifications from "expo-notifications";
 import * as Clipboard from "expo-clipboard";
 import { parseMarkdown, stripMarkdown, previewLine, Inline, Block } from "./src/md";
-import { api, ApiError } from "./src/api";
+import { api, ApiError, MadeList } from "./src/api";
 import { store, Machine } from "./src/store";
 import { checkAll, findLists, Found } from "./src/poll";
 import { enqueue, flush, makeOp, offline, pending, sendOp } from "./src/outbox";
@@ -201,7 +201,10 @@ function Main() {
           </View>
         ))}
         {found.length > 0 && <NewList targets={listTargets(found).filter((t) => !stale.has(t.base))} showMesh={byMesh.size > 1}
-          onMade={(base, list) => { setOpen({ base, list }); setOpenItem(null); }} />}
+          onMade={(base, list) => {
+            setOpen({ base, list }); setOpenItem(null);
+            if (list.assistant_error) Alert.alert("The list is made, without an assistant", list.assistant_error);
+          }} />}
         {unreachable.length > 0 && found.length > 0 && <Text style={s.hint}>Not answering right now: {unreachable.join(", ")}</Text>}
       </ScrollView>
       <Modal visible={settings} animationType="slide" onRequestClose={() => setSettings(false)}>
@@ -214,23 +217,32 @@ function Main() {
 // "+ New list": a title, and where when lists come from more than one computer. Made on the mesh
 // the chosen computer is reached through (POST /v1/lists), then opened. Needs that computer to
 // answer now: unlike items, a new list isn't queued.
-function NewList({ targets, showMesh, onMade }: { targets: ListTarget[]; showMesh: boolean; onMade: (base: string, list: ListInfo) => void }) {
+function NewList({ targets, showMesh, onMade }: { targets: ListTarget[]; showMesh: boolean; onMade: (base: string, list: MadeList) => void }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState("");
   const [where, setWhere] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [canAssist, setCanAssist] = useState<Record<string, boolean>>({});   // base → whoami's can_assist
+  const [assistant, setAssistant] = useState(false);
+  const chosen = targets[Math.min(where, targets.length - 1)]?.base;
+  // An assistant is only for the computer's owners: ask the chosen computer whether this phone is one.
+  useEffect(() => {
+    if (!editing || !chosen || chosen in canAssist) return;
+    api.whoami(chosen).then((w) => setCanAssist((c) => ({ ...c, [chosen]: !!w.can_assist }))).catch(() => {});
+  }, [editing, chosen]);   // eslint-disable-line react-hooks/exhaustive-deps
   if (!editing) return (
     <Pressable hitSlop={8} onPress={() => setEditing(true)}><Text style={s.headerLink}>+ New list</Text></Pressable>
   );
   const t = targets[Math.min(where, targets.length - 1)];
+  const withAssistant = assistant && !!t && !!canAssist[t.base];
   const label = (x: ListTarget) => showMesh ? `${cap(x.mesh)} · ${x.machine}` : x.machine;
   const make = async () => {
     const tt = title.trim();
     if (!tt || !t) return;
     setBusy(true);
     try {
-      const list = await api.createList(t.base, tt);
-      setEditing(false); setTitle("");
+      const list = await api.createList(t.base, tt, withAssistant);
+      setEditing(false); setTitle(""); setAssistant(false);
       onMade(t.base, list);
     } catch (e: any) {
       const msg = e instanceof ApiError && e.status === 409 ? "There's already a list with that name. Try another title."
@@ -252,9 +264,17 @@ function NewList({ targets, showMesh, onMade }: { targets: ListTarget[]; showMes
         </View>
       )}
       {targets.length === 0 && <Text style={[s.hint, { marginTop: 10 }]}>None of the computers keeping your lists is answering right now.</Text>}
+      {!!t && canAssist[t.base] && (
+        <View style={{ marginTop: 10 }}>
+          <View style={s.chips}>
+            <Pressable style={[s.chip, assistant && s.chipOn]} onPress={() => setAssistant((a) => !a)}><Text style={s.chipT}>{assistant ? "✓ " : ""}With an assistant</Text></Pressable>
+          </View>
+          <Text style={[s.hint, { marginTop: 6 }]}>An assistant on {t.machine} helps with the list's items. Setting it up takes a moment.</Text>
+        </View>
+      )}
       <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
         <Pressable onPress={make} disabled={busy || !title.trim() || !t} style={[s.primaryBtn, { flex: 1 }, (busy || !title.trim() || !t) && { opacity: 0.5 }]}>
-          <Text style={s.primaryBtnT}>{busy ? "Making…" : "Make the list"}</Text>
+          <Text style={s.primaryBtnT}>{busy ? (withAssistant ? "Making it and its assistant…" : "Making…") : "Make the list"}</Text>
         </Pressable>
         <Pressable onPress={() => { setEditing(false); setTitle(""); }} style={[s.chip, { justifyContent: "center", paddingHorizontal: 16 }]}><Text style={s.chipT}>Cancel</Text></Pressable>
       </View>
@@ -329,6 +349,8 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
   const [error, setError] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [me, setMe] = useState("");
+  const [canAssist, setCanAssist] = useState(false);   // whoami: this phone is one of the computer's owners
+  const [assisting, setAssisting] = useState(false);
   const [draft, setDraft] = useState("");
   const [showDone, setShowDone] = useState(false);
   const [showSuggested, setShowSuggested] = useState(false);
@@ -398,6 +420,7 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
       if (!w) return;
       if (w.name) { setMe(w.name); const m = await store.me(); m[base] = w.name; await store.setMe(m); }
       setReadOnly(w.can_write === false);
+      setCanAssist(!!w.can_assist);
     }).catch(() => {});
   }, [base]);   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -529,6 +552,24 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
         {away && <Text style={s.hint}>The computer with this list isn't answering. This is what the phone last saw; changes are kept here and sent when it answers.</Text>}
         {unsent.length > 0 && !away && <Text style={[s.hint, { color: C.warn }]}>{unsent.length === 1 ? "1 change" : `${unsent.length} changes`} not sent yet. Sending…</Text>}
         {readOnly && <Text style={s.hint}>This phone can look at the list but not change it.</Text>}
+        {canAssist && !list.session && !away && loaded && (
+          <View style={s.card}>
+            <Text style={s.body}>This list has no assistant.</Text>
+            <Text style={s.sub}>One can help with its items: find things out, compare, plan. Only you can add it, as an owner of this computer.</Text>
+            <Pressable disabled={assisting} style={[s.primaryBtn, { marginTop: 10 }, assisting && { opacity: 0.5 }]} onPress={async () => {
+              setAssisting(true);
+              try {
+                const l = await api.addAssistant(base, info.name);
+                setList(l);
+                if (l.assistant_error) Alert.alert("No assistant yet", l.assistant_error);
+                else if (l.session) toast("The assistant is ready");
+              } catch (e: any) { Alert.alert("No assistant yet", e?.message || "Couldn't set it up."); }
+              finally { setAssisting(false); }
+            }}>
+              <Text style={s.primaryBtnT}>{assisting ? "Setting it up…" : "Add an assistant"}</Text>
+            </Pressable>
+          </View>
+        )}
         {asks.map((a) => (
           <View key={a.from} style={[s.card, { backgroundColor: C.accentSoft }]}>
             <Text style={s.body}>{a.from} would like to suggest things for this list.</Text>
