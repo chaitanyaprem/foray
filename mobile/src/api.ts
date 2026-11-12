@@ -51,7 +51,7 @@ export const api = {
     req<ListContext>(b, `/v1/lists/${enc(l)}/context`, { method: "PUT", body: c }),
   list: (b: string, l: string) => req<{ list: ListInfo; items: Item[]; context?: ListContext; asks?: { from: string; title: string; at: string }[]; suggest_from?: string[] }>(b, `/v1/lists/${enc(l)}`),
   changes: (b: string, l: string, since: number) => req<{ seq: number; events: Change[]; reset?: boolean }>(b, `/v1/lists/${enc(l)}/changes?since=${since}`),
-  add: (b: string, l: string, body: { title: string; notes?: string; due?: string; who?: string; tags?: string[]; state?: string }, key?: string) =>
+  add: (b: string, l: string, body: { title?: string; notes?: string; due?: string; who?: string; tags?: string[]; state?: string }, key?: string) =>
     req<Item>(b, `/v1/lists/${enc(l)}/items`, { method: "POST", body, key }),
   patch: (b: string, l: string, id: string, body: Partial<Pick<Item, "title" | "notes" | "state" | "due" | "who" | "tags" | "summary">>, key?: string) =>
     req<Item>(b, `/v1/lists/${enc(l)}/items/${enc(id)}`, { method: "PATCH", body, key }),
