@@ -176,8 +176,12 @@ Basecamp (view + a small core module, since a view cannot reach the network)
 and Android, doing the same things:
 
 - lists by mesh; inbox / open / waiting / done;
-- add in one line; voice capture on the phone (transcribed on the machine,
-  as the agents' voice notes are);
+- add by saying what needs doing, with its context, and no title: the
+  list's session names it (a title, due, who and tags are there if wanted);
+  voice capture on the phone (transcribed on the machine, as the agents'
+  voice notes are);
+- due dates set with a tap: today, tomorrow, this weekend, next week, or a
+  day on a month calendar; typing one still works;
 - an item: notes, due, who, its help requests and their answers;
 - a conversation with the list's session ("what's left for the weekend?");
 - notifications: something due, the session asked you something, help came

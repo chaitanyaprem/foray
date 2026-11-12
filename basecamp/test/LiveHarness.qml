@@ -11,11 +11,14 @@ Item {
     property string outDir: Qt.application.arguments[Qt.application.arguments.length - 1]
 
     property var keys: []
-    function http(method, path, body, key) {
+    property var sent: []
+    property bool oldService: false
+    function http(method, path, body, key, as) {
         var x = new XMLHttpRequest()
         x.open(method, base + path, false)
         if (body) x.setRequestHeader("Content-Type", "application/json")
         if (key) x.setRequestHeader("Idempotency-Key", key)
+        if (as) x.setRequestHeader("X-Foray-As", as)
         x.send(body || null)
         return x.responseText || "{}"
     }
@@ -33,7 +36,13 @@ Item {
                 return JSON.stringify([{ address: "fd00::1", peer: "laptop", mesh: "home", reply: JSON.parse(top.http("GET", "/v1/lists")) }])
             if (method === "get") return top.down ? top.refused : top.http("GET", args[1])
             if (method === "send") return top.down ? top.refused : top.http(args[1], args[2], args[3])
-            if (method === "sendOnce") { top.keys.push(args[4]); return top.down ? top.refused : top.http(args[1], args[2], args[3], args[4]) }
+            if (method === "sendOnce") {
+                top.keys.push(args[4]); top.sent.push({ method: args[1], path: args[2], body: args[3] })
+                // A service from before items could be words alone.
+                if (top.oldService && args[1] === "POST" && /\/items$/.test(args[2]) && !JSON.parse(args[3]).title)
+                    return JSON.stringify({ error: "an item needs a title" })
+                return top.down ? top.refused : top.http(args[1], args[2], args[3], args[4])
+            }
             if (method === "getPref") return top.prefs[args[0]] || ""
             if (method === "setPref") { top.prefs[args[0]] = args[1]; return JSON.stringify({ ok: true }) }
             return JSON.stringify({ ok: true })
@@ -73,7 +82,160 @@ Item {
         top.http("POST", "/v1/lists/home/items", JSON.stringify({ title: "Offline milk" }), k[0])
         console.error("ONCE resentWithSameKey=" + (k.length > 0) + " service=" + top.count("Offline milk"))
         console.error("SENT service=" + top.count("Offline milk") + " left=" + view.outbox.length + " shown=" + view.items.filter(function (i) { return i.title === "Offline milk" }).length)
-        Qt.quit()
+        top.capture()
+    }
+
+    // --- checked: these say FAIL, and live.sh fails, when they do not hold ----
+    property int passed: 0
+    property int failed: 0
+    function check(name, ok, detail) {
+        if (ok) passed++; else failed++
+        console.error((ok ? "ok   " : "FAIL ") + name + (ok ? "" : " — " + detail))
+    }
+    // The view's own controls, by objectName: clicked as a person would,
+    // so a chip or a day wired to the wrong thing is caught.
+    function find(item, name) {
+        if (!item) return null
+        if (item.objectName === name) return item
+        var kids = item.children || []
+        for (var i = 0; i < kids.length; i++) { var f = find(kids[i], name); if (f) return f }
+        if (item.contentItem && kids.indexOf(item.contentItem) < 0) return find(item.contentItem, name)
+        return null
+    }
+    function click(name) {
+        var m = find(view, name)
+        if (!m) { check("found " + name, false, "no such control"); return }
+        m.clicked(null)
+    }
+    function lastPost() {
+        for (var i = top.sent.length - 1; i >= 0; i--) if (top.sent[i].method === "POST" && /\/items$/.test(top.sent[i].path)) return JSON.parse(top.sent[i].body)
+        return null
+    }
+    function served(id) { return JSON.parse(top.http("GET", "/v1/lists/home/items/" + id)) }
+
+    // Capture first, More…, provisional titles, and the date chips and calendar.
+    function capture() {
+        var box = find(view, "capture")
+        // Words alone: sent as notes, no title; the service titles them for now.
+        box.text = "winter tyres for the Octavia, 205/55 R16 — compare prices at the shops nearby"
+        view.addCaptured()
+        var b = lastPost()
+        check("notes only: no title sent", b && b.notes && b.title === undefined && b.due === undefined, JSON.stringify(b))
+        check("notes only: the box empties", box.text === "", box.text)
+        var auto = view.items.filter(function (i) { return i.title_by === "auto" })[0]
+        check("notes only: the service titles it provisionally", !!auto && auto.title.indexOf("winter tyres") === 0, JSON.stringify(auto))
+        view.selectedId = auto.id
+        settle.next = function () {
+            var ct = find(view, "cardTitle-" + auto.id), cn = find(view, "cardNaming-" + auto.id)
+            check("provisional: italic in the list, naming… shown", ct && ct.font.italic && cn && cn.visible, ct ? ct.font.italic + "/" + (cn && cn.visible) : "no card")
+            var it = find(view, "itemTitle"), hint = find(view, "itemNaming")
+            check("provisional: italic when opened, with a word why", it && it.font.italic && hint && hint.visible, it ? it.font.italic : "no title")
+            top.shot("foray-naming.png", top.named.bind(null, auto))
+        }
+        settle.restart()
+    }
+    // The list's session names it: no longer provisional.
+    function named(auto) {
+        top.http("PATCH", "/v1/lists/home/items/" + auto.id, JSON.stringify({ title: "Winter tyres" }), "", "foray-home")
+        var named = top.served(auto.id)
+        view.pollChanges()
+        settle.next = function () {
+            check("named: no longer italic", named.title_by === "foray-home" && !find(view, "itemTitle").font.italic && !find(view, "cardTitle-" + auto.id).font.italic,
+                  JSON.stringify(named.title_by))
+            top.dates()
+        }
+        settle.restart()
+    }
+
+    function dates() {
+        // A Thursday, 2026-11-12, mid-morning.
+        view.clock = new Date(2026, 10, 12, 10, 0)
+        var want = { today: "2026-11-12", tomorrow: "2026-11-13", weekend: "2026-11-14", nextweek: "2026-11-16" }
+        view.addingMore = true
+        for (var k in want) {
+            top.click("addDue-chip-" + k)
+            check("chip " + k + " on a Thursday", view.addDue === want[k], view.addDue)
+        }
+        top.click("addDue-chip-clear")
+        check("chip clear", view.addDue === "", view.addDue)
+        // The other days of the week, where "this weekend" and "next week" turn.
+        var days = [[new Date(2026, 10, 14, 9), "2026-11-14", "2026-11-16"],   // Saturday
+                    [new Date(2026, 10, 15, 23), "2026-11-15", "2026-11-16"],  // Sunday, late
+                    [new Date(2026, 10, 16, 0, 5), "2026-11-21", "2026-11-23"], // Monday, just after midnight
+                    [new Date(2026, 11, 31, 18), "2027-01-02", "2027-01-04"]]  // over the year
+        days.forEach(function (d) {
+            view.clock = d[0]
+            check("weekend/next week from " + d[0].toDateString(), view.quickDay("weekend") === d[1] && view.quickDay("nextweek") === d[2],
+                  view.quickDay("weekend") + " " + view.quickDay("nextweek"))
+        })
+        view.clock = new Date(2026, 10, 12, 10, 0)
+
+        // More…: the person's title is sent, and theirs; due, who, tags with it.
+        top.click("addDue-chip-tomorrow")
+        find(view, "capture").text = "the one at the crossroads, not the big one"
+        find(view, "moreTitle").text = "Book the tyre change"
+        find(view, "moreWho").text = "Jana"
+        find(view, "moreTags").text = "car, ,autumn"
+        view.addCaptured()
+        var b = lastPost()
+        check("More…: title, due, who and tags sent", b && b.title === "Book the tyre change" && b.due === "2026-11-13" && b.who === "Jana"
+              && JSON.stringify(b.tags) === '["car","autumn"]' && b.notes.indexOf("crossroads") > 0, JSON.stringify(b))
+        var mine = view.items.filter(function (i) { return i.title === "Book the tyre change" })[0]
+        check("More…: the person's title is not provisional", !!mine && !view.provisional(mine) && view.addDue === "", JSON.stringify(mine))
+
+        // Calendar: opened on the item, moved a month, a day clicked.
+        view.selectedId = mine.id
+        settle.next = function () {
+            top.click("itemDue-calendar")
+            var month = find(view, "itemDue-month")
+            var nov = month ? month.text : ""
+            top.click("itemDue-next")
+            var dec = month ? month.text : ""
+            top.click("itemDue-prev")
+            check("calendar opens on the due's month and moves", nov !== "" && dec !== nov && month.text === nov && /2026/.test(nov), nov + " / " + dec)
+            settle.next = function () {
+                top.click("itemDue-day-2026-11-20")
+                check("calendar: a clicked day is the due", top.served(mine.id).due === "2026-11-20", top.served(mine.id).due)
+                // A time the due had stays when a chip moves the day.
+                top.http("PATCH", "/v1/lists/home/items/" + mine.id, JSON.stringify({ due: "2026-11-20T09:00:00+01:00" }))
+                view.pollChanges()
+                settle.next = function () {
+                    top.click("itemDue-chip-weekend")
+                    check("chip keeps the time", top.served(mine.id).due === "2026-11-14T09:00:00+01:00", top.served(mine.id).due)
+                    top.click("itemDue-chip-clear")
+                    check("clear empties the due", !top.served(mine.id).due, top.served(mine.id).due)
+                    top.older()
+                }
+                settle.restart()
+            }
+            settle.restart()
+        }
+        settle.restart()
+    }
+
+    // A list on a machine with a service from before notes-only items.
+    function older() {
+        top.oldService = true
+        var box = find(view, "capture")
+        view.addingMore = false
+        find(view, "moreTitle").text = ""
+        box.text = "call grandma about Sunday"
+        view.addCaptured()
+        check("older service: says what to do", /older Foray/.test(view.said) && /title/.test(view.said), view.said)
+        check("older service: the words stay", box.text === "call grandma about Sunday", box.text)
+        find(view, "moreTitle").text = "Call grandma"
+        view.addCaptured()
+        check("older service: with a title it goes", top.count("Call grandma") === 1 && box.text === "" && view.said === "", view.said)
+        top.oldService = false
+        // Shown as a person would see it: More… open, the calendar out.
+        view.addingMore = true
+        top.click("addDue-calendar")
+        find(view, "capture").text = "the kids' winter boots — Ema is 31 now, Ondra 34; waterproof, under 1500 Kč a pair"
+        settle.next = function () { top.shot("foray-capture.png", function () {
+            console.error("CHECKS passed=" + top.passed + " failed=" + top.failed)
+            Qt.quit()
+        }) }
+        settle.restart()
     }
 
     function shot(name, next) {

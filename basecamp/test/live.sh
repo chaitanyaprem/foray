@@ -30,4 +30,7 @@ curl -s -X POST "http://127.0.0.1:$port/v1/lists/home/items/$pid/comments" -H 'X
 mkdir -p basecamp/test/out
 cp basecamp/view/Main.qml basecamp/test/LiveHarness.qml "$work/"
 QT_QPA_PLATFORM=offscreen QT_ASSUME_STDERR_HAS_CONSOLE=1 QML_XHR_ALLOW_FILE_READ=1 QML_IMPORT_PATH="$QMLDIR" QML2_IMPORT_PATH="$QMLDIR" \
-  timeout 60 "$QML" -I "$work" "$work/LiveHarness.qml" "$port" "$PWD/basecamp/test/out" 2>&1 | grep -E '^qml: |Error' || true
+  timeout 60 "$QML" -I "$work" "$work/LiveHarness.qml" "$port" "$PWD/basecamp/test/out" >"$work/out" 2>&1 || true
+grep -E '^qml: |Error' "$work/out" || true
+# The checks: every one held, and the run got to the end of them.
+grep -q '^qml: CHECKS passed=[1-9][0-9]* failed=0$' "$work/out"

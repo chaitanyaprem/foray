@@ -101,7 +101,7 @@ Item {
             if (unreachable(d)) break
             left.shift()
             sent = true
-            if (d.error) root.said = "a change kept while offline was refused: " + d.error
+            if (d.error) root.said = "a change kept while offline was refused: " + explain(d.error)
         }
         root.outbox = left
         saveOutbox()
@@ -296,7 +296,7 @@ Item {
             root.said = ""
             return { waiting: true }
         }
-        if (!d || d.error) { root.said = d ? d.error : "no answer"; return null }
+        if (!d || d.error) { root.said = d ? explain(d.error) : "no answer"; return null }
         root.said = ""
         reloadList()
         return d
@@ -418,6 +418,135 @@ Item {
         }
     }
 
+    // A due date the way people set one: a chip for the usual days, a month
+    // to click a day in, or typed (2026-11-20, or with a time in RFC 3339).
+    // Typing a date was the only way, and nobody wants to type a date.
+    // Inline rather than a Popup: it opens under the chips, in the pane.
+    component DuePicker: ColumnLayout {
+        id: dp
+        property string value: ""
+        signal picked(string due)
+        property bool calendarOpen: false
+        property int shownYear: 2000
+        property int shownMonth: 0
+        spacing: 6
+        // Typing breaks the field's binding; a picked day must still show.
+        onValueChanged: dueTyped.text = value
+        function toggleCalendar() {
+            var m = value.match(/^(\d{4})-(\d\d)-\d\d/)
+            var t = m ? new Date(+m[1], +m[2] - 1, 1) : root.now()
+            shownYear = t.getFullYear(); shownMonth = t.getMonth()
+            calendarOpen = !calendarOpen
+        }
+        function shift(n) {
+            var t = new Date(shownYear, shownMonth + n, 1)
+            shownYear = t.getFullYear(); shownMonth = t.getMonth()
+        }
+        function pick(day) {
+            calendarOpen = false
+            picked(day === "" ? "" : root.withDay(day, value))
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            Repeater {
+                model: [["today", "today"], ["tomorrow", "tomorrow"], ["weekend", "this weekend"], ["nextweek", "next week"]]
+                delegate: Rectangle {
+                    radius: 11; implicitHeight: 22; implicitWidth: chipLabel.implicitWidth + 18
+                    color: "transparent"
+                    border.color: dp.value.slice(0, 10) === root.quickDay(modelData[0]) ? cPhosphor : cLine
+                    Text { id: chipLabel; anchors.centerIn: parent; text: modelData[1]; color: cBone; font.pixelSize: 11 }
+                    MouseArea { objectName: dp.objectName + "-chip-" + modelData[0]; anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor; onClicked: dp.pick(root.quickDay(modelData[0])) }
+                }
+            }
+            Rectangle {
+                radius: 11; implicitHeight: 22; implicitWidth: calLabel.implicitWidth + 18
+                color: dp.calendarOpen ? cRaised : "transparent"; border.color: dp.calendarOpen ? cSky : cLine
+                Text { id: calLabel; anchors.centerIn: parent; text: "pick a day ▾"; color: cSky; font.pixelSize: 11 }
+                MouseArea { objectName: dp.objectName + "-calendar"; anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor; onClicked: dp.toggleCalendar() }
+            }
+            Rectangle {
+                visible: dp.value !== ""
+                radius: 11; implicitHeight: 22; implicitWidth: clearLabel.implicitWidth + 18
+                color: "transparent"; border.color: cLine
+                Text { id: clearLabel; anchors.centerIn: parent; text: "clear"; color: cAsh; font.pixelSize: 11 }
+                MouseArea { objectName: dp.objectName + "-chip-clear"; anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor; onClicked: dp.pick("") }
+            }
+        }
+        Rectangle {
+            visible: dp.calendarOpen
+            implicitWidth: calGrid.implicitWidth + 16; implicitHeight: calCol.implicitHeight + 16
+            radius: 8; color: cRaised; border.color: cLine
+            ColumnLayout {
+                id: calCol
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                anchors.margins: 8
+                spacing: 4
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text { text: "‹"; color: cSky; font.pixelSize: 16; leftPadding: 4; rightPadding: 8
+                           MouseArea { objectName: dp.objectName + "-prev"; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dp.shift(-1) } }
+                    Text {
+                        objectName: dp.objectName + "-month"
+                        Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter
+                        // The standalone name: "MMMM" gives the genitive in
+                        // Czech ("listopadu"), which is wrong on its own.
+                        text: Qt.locale().standaloneMonthName(dp.shownMonth, Locale.LongFormat) + " " + dp.shownYear
+                        color: cBone; font.pixelSize: 12
+                    }
+                    Text { text: "›"; color: cSky; font.pixelSize: 16; leftPadding: 8; rightPadding: 4
+                           MouseArea { objectName: dp.objectName + "-next"; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: dp.shift(1) } }
+                }
+                Grid {
+                    id: calGrid
+                    columns: 7; spacing: 2
+                    Repeater {
+                        model: 7
+                        delegate: Text {
+                            width: 30; horizontalAlignment: Text.AlignHCenter
+                            text: Qt.locale().dayName((Qt.locale().firstDayOfWeek + index) % 7, Locale.ShortFormat)
+                            color: cAsh; font.pixelSize: 10
+                        }
+                    }
+                    Repeater {
+                        model: dp.calendarOpen ? root.calDays(dp.shownYear, dp.shownMonth) : []
+                        delegate: Rectangle {
+                            readonly property bool chosen: modelData.iso === dp.value.slice(0, 10)
+                            width: 30; height: 24; radius: 6
+                            color: chosen ? cPanel : "transparent"
+                            border.color: chosen ? cPhosphor : (modelData.iso === root.isoDay(root.now()) ? cSky : "transparent")
+                            Text { anchors.centerIn: parent; text: modelData.day; color: modelData.inMonth ? cBone : cLine; font.pixelSize: 12 }
+                            MouseArea { objectName: dp.objectName + "-day-" + modelData.iso; anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor; onClicked: dp.pick(modelData.iso) }
+                        }
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: 26; radius: 6; color: cRaised; border.color: dueTyped.activeFocus ? cPhosphor : cLine
+                TextInput {
+                    id: dueTyped
+                    objectName: dp.objectName + "-typed"
+                    anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: cBone; font.pixelSize: 12; clip: true
+                    text: dp.value
+                    onEditingFinished: if (text.trim() !== dp.value) dp.picked(text.trim())
+                    Text { visible: !parent.text; text: "or type 2026-11-20, or 2026-11-20T09:00:00+01:00"; color: cLine; font.pixelSize: 12
+                           width: parent.width; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter }
+                }
+            }
+            Text { visible: dp.value !== ""; text: root.dueText(dp.value); color: cAsh; font.pixelSize: 11 }
+        }
+    }
+
     function itemById(id) {
         for (var i = 0; i < items.length; i++) if (items[i].id === id) return items[i]
         return null
@@ -500,12 +629,86 @@ Item {
     }
     readonly property int pendingSuggestions: items.filter(function (it) { return it.state === "suggested" }).length
 
+    // The view's "now". The harness fixes it, so what "this weekend" means
+    // can be checked on any day of the week.
+    property var clock: null
+    function now() { return clock ? new Date(clock.getTime()) : new Date() }
+    function isoDay(t) {
+        function two(n) { return (n < 10 ? "0" : "") + n }
+        return t.getFullYear() + "-" + two(t.getMonth() + 1) + "-" + two(t.getDate())
+    }
+    // The day a date chip means. "This weekend" is the coming Saturday, or
+    // today when it is already the weekend; "next week" is the next Monday.
+    function quickDay(kind) {
+        var t = now(), dow = t.getDay(), add = 0
+        t.setHours(12, 0, 0, 0)
+        if (kind === "tomorrow") add = 1
+        else if (kind === "weekend") add = dow === 0 ? 0 : 6 - dow
+        else if (kind === "nextweek") add = dow === 0 ? 1 : 8 - dow
+        t.setDate(t.getDate() + add)
+        return isoDay(t)
+    }
+    // A day picked for a due that had a time keeps the time: moving a 9:00
+    // appointment to Friday should not drop the 9:00.
+    function withDay(day, old) {
+        return /^\d{4}-\d\d-\d\dT/.test(old || "") ? day + old.slice(10) : day
+    }
+    // A month as the calendar shows it: six weeks from the locale's first
+    // day of the week, the days of the months either side included.
+    function calDays(year, month) {
+        var off = (new Date(year, month, 1).getDay() - Qt.locale().firstDayOfWeek + 7) % 7, out = []
+        for (var i = 0; i < 42; i++) {
+            var t = new Date(year, month, 1 - off + i, 12)
+            out.push({ iso: isoDay(t), day: t.getDate(), inMonth: t.getMonth() === month })
+        }
+        return out
+    }
+
+    // --- adding -----------------------------------------------------------------
+    //
+    // What needs doing goes in as typed, with its context, as the item's
+    // notes and without a title: the service titles it with the first words
+    // and the list's session names it when it triages. A title from More… is
+    // the person's, and the session leaves it alone.
+    property bool addingMore: false
+    property string addDue: ""
+    function captureBody(words, title, due, who, tags) {
+        var b = {}
+        if (String(words || "").trim() !== "") b.notes = String(words).trim()
+        if (String(title || "").trim() !== "") b.title = String(title).trim()
+        if (!b.notes && !b.title) return null
+        if (String(due || "").trim() !== "") b.due = String(due).trim()
+        if (String(who || "").trim() !== "") b.who = String(who).trim()
+        var ts = String(tags || "").split(",").map(function (t) { return t.trim() }).filter(function (t) { return t !== "" })
+        if (ts.length) b.tags = ts
+        return b
+    }
+    function addCaptured() {
+        if (current === null) return
+        var b = captureBody(capture.text, moreTitle.text, root.addDue, moreWho.text, moreTags.text)
+        if (!b) return
+        // Refused, the words stay, to fix and send again.
+        if (!root.write("POST", "/items", b)) return
+        capture.text = ""; moreTitle.text = ""; moreWho.text = ""; moreTags.text = ""
+        root.addDue = ""
+    }
+    // A service from before items could be words alone refuses them with
+    // its own words, which do not say what to do.
+    function explain(e) {
+        if (/needs a title/.test(String(e)))
+            return "This list's machine runs an older Foray, which needs a title: give one under More…, or update Foray on " + (current ? current.machine : "that machine") + "."
+        return e
+    }
+    // A title the service made from the first words, until the list's
+    // session names it.
+    function provisional(it) { return !!it && it.title_by === "auto" }
+
     // "today", "tomorrow", "Tue 14 Oct", from a due date or date-time.
     function dueText(d) {
         if (!d) return ""
         var t = new Date(d.length === 10 ? d + "T12:00:00" : d)
         if (isNaN(t.getTime())) return d
-        var today = new Date(); today.setHours(12, 0, 0, 0)
+        var today = now(); today.setHours(12, 0, 0, 0)
         var day = new Date(t.getTime()); day.setHours(12, 0, 0, 0)
         var diff = Math.round((day - today) / 86400000)
         var s = diff === 0 ? "today" : diff === 1 ? "tomorrow" : diff === -1 ? "yesterday"
@@ -516,7 +719,7 @@ Item {
     function overdue(it) {
         if (!it.due || it.state === "done" || it.state === "dropped") return false
         var t = new Date(it.due.length === 10 ? it.due + "T23:59:59" : it.due)
-        return t < new Date()
+        return t < now()
     }
     // Who said it, as a person would read it: the session is "the assistant".
     function byText(by) {
@@ -718,31 +921,104 @@ Item {
                 }
             }
 
-            // Add, in one line.
+            // Add: what needs doing, in words, with its context. A title box
+            // made people write a title and drop the context, or write the
+            // context and get an item nobody could find in the list.
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: 44; radius: 10
-                color: cPanel; border.color: addField.activeFocus ? cPhosphor : cLine
+                implicitHeight: Math.min(Math.max(capture.implicitHeight, 44), 160)
+                radius: 10
+                color: cPanel; border.color: capture.activeFocus ? cPhosphor : cLine
                 RowLayout {
-                    anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8
+                    anchors.fill: parent; anchors.leftMargin: 2; anchors.rightMargin: 8
+                    ScrollView {
+                        Layout.fillWidth: true; Layout.fillHeight: true
+                        TextArea {
+                            id: capture
+                            objectName: "capture"
+                            wrapMode: TextEdit.Wrap; selectByMouse: true
+                            color: cBone; font.pixelSize: 15
+                            background: null
+                            placeholderTextColor: cAsh
+                            placeholderText: root.current && root.current.session !== ""
+                                             ? "What needs doing? Add the context — the list's assistant names it."
+                                             : "What needs doing? Add the context — its first words are its title."
+                            // Enter adds, as it did when this was one line;
+                            // Shift+Enter is a new line. Ctrl+Enter adds too.
+                            Keys.onPressed: (event) => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)) {
+                                    root.addCaptured()
+                                    event.accepted = true
+                                }
+                            }
+                        }
+                    }
+                    Text { text: "Add"; color: capture.text.trim() !== "" || moreTitle.text.trim() !== "" ? cPhosphor : cAsh; font.pixelSize: 14
+                           Layout.alignment: Qt.AlignVCenter
+                           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.addCaptured() } }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    text: root.addingMore ? "Less" : "More…"
+                    color: cSky; font.pixelSize: 12
+                    MouseArea { objectName: "more"; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.addingMore = !root.addingMore }
+                }
+                Item { Layout.fillWidth: true }
+                Text { text: "Enter adds · Shift+Enter for a new line"; color: cLine; font.pixelSize: 10 }
+            }
+            // All optional. A title given here is the person's: the
+            // assistant does not rename it.
+            GridLayout {
+                visible: root.addingMore
+                Layout.fillWidth: true
+                columns: 2; columnSpacing: 10; rowSpacing: 6
+                Text { text: "title"; color: cAsh; font.pixelSize: 12 }
+                Rectangle {
+                    Layout.fillWidth: true; implicitHeight: 28; radius: 6; color: cPanel; border.color: moreTitle.activeFocus ? cPhosphor : cLine
                     TextInput {
-                        id: addField
-                        objectName: "addField"
-                        Layout.fillWidth: true
-                        color: cBone; font.pixelSize: 15; clip: true
+                        id: moreTitle
+                        objectName: "moreTitle"
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
                         verticalAlignment: TextInput.AlignVCenter
-                        onAccepted: if (text.trim() !== "") { root.write("POST", "/items", { title: text, due: addDue.text.trim() }); text = ""; addDue.text = "" }
-                        Text { visible: !parent.text; text: "Add something…"; color: cAsh; font.pixelSize: 15; anchors.verticalCenter: parent.verticalCenter }
-                    }
-                    TextInput {
-                        id: addDue
-                        Layout.preferredWidth: 110
                         color: cBone; font.pixelSize: 13; clip: true
-                        Text { visible: !parent.text; text: "due 2026-10-20"; color: cLine; font.pixelSize: 13 }
-                        onAccepted: addField.accepted()
+                        onAccepted: root.addCaptured()
+                        Text { visible: !parent.text; text: "leave it to the assistant"; color: cLine; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
                     }
-                    Text { text: "Add"; color: cPhosphor; font.pixelSize: 14
-                           MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: addField.accepted() } }
+                }
+                Text { text: "due"; color: cAsh; font.pixelSize: 12; Layout.alignment: Qt.AlignTop; Layout.topMargin: 3 }
+                DuePicker {
+                    objectName: "addDue"
+                    Layout.fillWidth: true
+                    value: root.addDue
+                    onPicked: (due) => root.addDue = due
+                }
+                Text { text: "who"; color: cAsh; font.pixelSize: 12 }
+                Rectangle {
+                    Layout.fillWidth: true; implicitHeight: 28; radius: 6; color: cPanel; border.color: moreWho.activeFocus ? cPhosphor : cLine
+                    TextInput {
+                        id: moreWho
+                        objectName: "moreWho"
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: cBone; font.pixelSize: 13; clip: true
+                        onAccepted: root.addCaptured()
+                        Text { visible: !parent.text; text: "anyone"; color: cLine; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+                Text { text: "tags"; color: cAsh; font.pixelSize: 12 }
+                Rectangle {
+                    Layout.fillWidth: true; implicitHeight: 28; radius: 6; color: cPanel; border.color: moreTags.activeFocus ? cPhosphor : cLine
+                    TextInput {
+                        id: moreTags
+                        objectName: "moreTags"
+                        anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: cBone; font.pixelSize: 13; clip: true
+                        onAccepted: root.addCaptured()
+                        Text { visible: !parent.text; text: "car, shopping"; color: cLine; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
+                    }
                 }
             }
             Text { visible: root.said !== ""; text: root.said; color: cRust; font.pixelSize: 12 }
@@ -826,11 +1102,25 @@ Item {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
-                                Text {
-                                    text: card.it.title || ""
-                                    color: card.it.state === "done" ? cAsh : cBone
-                                    font.pixelSize: 15; font.strikeout: card.it.state === "done"
-                                    elide: Text.ElideRight; Layout.fillWidth: true
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    // Provisional until the assistant names it:
+                                    // the first words of the notes, in italics.
+                                    Text {
+                                        objectName: "cardTitle-" + (card.it.id || "")
+                                        text: card.it.title || ""
+                                        color: card.it.state === "done" || root.provisional(card.it) ? cAsh : cBone
+                                        font.pixelSize: 15; font.strikeout: card.it.state === "done"
+                                        font.italic: root.provisional(card.it)
+                                        elide: Text.ElideRight; Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        objectName: "cardNaming-" + (card.it.id || "")
+                                        visible: root.provisional(card.it) && root.current !== null && root.current.session !== ""
+                                                 && card.it.state !== "done" && card.it.state !== "dropped"
+                                        text: "naming…"; color: cViolet; font.pixelSize: 11
+                                    }
                                 }
                                 Text {
                                     readonly property var bits: {
@@ -881,10 +1171,21 @@ Item {
                     readonly property var it: root.selected || ({})
 
                     TextInput {
+                        objectName: "itemTitle"
                         Layout.fillWidth: true
                         text: detail.it.title || ""
-                        color: cBone; font.pixelSize: 19; wrapMode: TextInput.Wrap
+                        color: root.provisional(detail.it) ? cAsh : cBone; font.pixelSize: 19; wrapMode: TextInput.Wrap
+                        font.italic: root.provisional(detail.it)
                         onEditingFinished: if (text.trim() !== "" && text !== detail.it.title) root.write("PATCH", "/items/" + detail.it.id, { title: text })
+                    }
+                    Text {
+                        objectName: "itemNaming"
+                        visible: root.provisional(detail.it)
+                        Layout.fillWidth: true; wrapMode: Text.WordWrap
+                        text: root.current && root.current.session !== ""
+                              ? "A title for now, from the first words: the assistant names it when it looks at it. A title you type is yours."
+                              : "A title for now, from the first words: type one to name it."
+                        color: cViolet; font.pixelSize: 11
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -974,12 +1275,12 @@ Item {
                     GridLayout {
                         columns: 2; columnSpacing: 10; rowSpacing: 6
                         Layout.fillWidth: true
-                        Text { text: "due"; color: cAsh; font.pixelSize: 12 }
-                        TextInput {
-                            Layout.fillWidth: true; color: cBone; font.pixelSize: 13
-                            text: detail.it.due || ""
-                            onEditingFinished: if (text !== (detail.it.due || "")) root.write("PATCH", "/items/" + detail.it.id, { due: text.trim() })
-                            Text { visible: !parent.text; text: "2026-10-20, or 2026-10-20T09:00:00+02:00"; color: cLine; font.pixelSize: 12 }
+                        Text { text: "due"; color: cAsh; font.pixelSize: 12; Layout.alignment: Qt.AlignTop; Layout.topMargin: 3 }
+                        DuePicker {
+                            objectName: "itemDue"
+                            Layout.fillWidth: true
+                            value: detail.it.due || ""
+                            onPicked: (due) => { if (due !== (detail.it.due || "")) root.write("PATCH", "/items/" + detail.it.id, { due: due }) }
                         }
                         Text { text: "who"; color: cAsh; font.pixelSize: 12 }
                         TextInput {
