@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { validAgent, trustProblems, agentBase, arrange, needsYou, hasContext, isQuestion, dueBucket, dueLabel, sections, applyChanges, whoLabel, notesFromChanges, dueTodayNotes, baseUrl } from "../src/model.ts";
+import { validAgent, trustProblems, agentBase, arrange, needsYou, hasContext, isQuestion, dueBucket, dueLabel, sections, applyChanges, whoLabel, notesFromChanges, dueTodayNotes, baseUrl, listTargets } from "../src/model.ts";
 import type { Item, ListInfo, Change } from "../src/model.ts";
 
 const now = new Date(2026, 9, 11, 14, 0);   // Sun 11 Oct 2026, 14:00 local
@@ -175,4 +175,44 @@ console.log("MODEL OK");
   const merged = mergeFound(prev, [f("A", "shop"), f("A", "new")], ["A"]);
   assert.deepEqual(merged.map((x) => x.base + ":" + x.list.name), ["B:garden", "A:new", "A:shop"], "A replaces its own lists; B, not answering, keeps its copy");
   assert.deepEqual(mergeFound(prev, [], ["B"]).map((x) => x.list.name), ["old", "shop"], "a computer that answered with no lists has none");
+
+  const tf = (b: string, machine: string, mesh: string) => ({ base: b, machine, list: { mesh } });
+  assert.deepEqual(listTargets([tf("A", "crib", "office"), tf("B", "pi", "home"), tf("A", "crib", "office")]),
+    [{ base: "B", machine: "pi", mesh: "home" }, { base: "A", machine: "crib", mesh: "office" }], "one per computer, by mesh");
+  assert.deepEqual(listTargets([]), [], "no lists: nowhere known to make one");
+}
+
+// Capture: an item added with notes only gets a provisional title until the assistant names it.
+{
+  const { provisionalTitle, autoTitled, withOutbox } = await import("../src/model.ts");
+  assert.equal(provisionalTitle("Buy tyres"), "Buy tyres");
+  assert.equal(provisionalTitle("  buy new\nwinter tyres  "), "buy new winter tyres", "spaces and lines folded");
+  const long = "buy new winter tyres for the Octavia, compare what fits, budget about 12000 CZK and book the change";
+  const p = provisionalTitle(long);
+  assert.ok(p.length <= 61 && p.endsWith("…"), "cut at about 60 characters: " + p);
+  assert.equal(p, "buy new winter tyres for the Octavia, compare what fits…", "at a word, without a trailing comma");
+  assert.ok(provisionalTitle("x".repeat(100)).length === 61, "one long word: cut anyway");
+  assert.equal(provisionalTitle(undefined), "");
+  const at = "2026-11-12T10:00:00Z";
+  const shown = withOutbox([], [{ id: "unsent-1", at, base: "B", list: "l", kind: "add", body: { notes: long, state: "open" } }], "me");
+  assert.equal(shown[0].title, p, "kept on the phone: the provisional title");
+  assert.ok(autoTitled(shown[0]), "and marked as provisional");
+  const named = withOutbox([], [{ id: "unsent-2", at, base: "B", list: "l", kind: "add", body: { title: "Tyres", notes: long } }], "me");
+  assert.equal(named[0].title, "Tyres");
+  assert.ok(!autoTitled(named[0]), "a title the person gave is theirs");
+  const edited = withOutbox([{ id: "i1", title: "buy new…", state: "open", title_by: "auto" }],
+    [{ id: "o1", at, base: "B", list: "l", kind: "patch", item: "i1", body: { title: "Winter tyres" } }], "me");
+  assert.ok(!autoTitled(edited[0]), "a person's title edit ends the provisional mark");
+  const other = withOutbox([{ id: "i1", title: "buy new…", state: "open", title_by: "auto" }],
+    [{ id: "o1", at, base: "B", list: "l", kind: "patch", item: "i1", body: { state: "done" } }], "me");
+  assert.ok(autoTitled(other[0]), "other changes leave it");
+}
+
+{
+  const { parseShareLink, parseForayLink } = await import("../src/model.ts");
+  assert.equal(parseShareLink("foray://share?text=" + encodeURIComponent("Look: https://x.cz/a?b=1&c=2\nok")), "Look: https://x.cz/a?b=1&c=2\nok");
+  assert.equal(parseShareLink("foray://share?text="), null);
+  assert.equal(parseShareLink("foray://add?address=fd00::1"), null);
+  assert.equal(parseShareLink("foray://share?text=%E0%A4%A"), null, "bad encoding: nothing");
+  assert.equal(parseForayLink("foray://share?text=hi"), null, "not a setup link");
 }

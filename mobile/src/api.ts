@@ -35,16 +35,23 @@ async function req<T>(base: string, path: string, init: { method?: string; body?
 }
 
 const enc = encodeURIComponent;
-export interface WhoAmI { name: string; mesh: string; local: boolean; can_write: boolean; machine: string }
+export interface WhoAmI { name: string; mesh: string; local: boolean; can_write: boolean; machine: string; can_assist?: boolean }
+// A list as made or given an assistant: assistant_error says why the assistant couldn't be set up.
+export type MadeList = ListInfo & { assistant_error?: string };
 export const api = {
   whoami: (b: string) => req<WhoAmI>(b, "/v1/whoami", {}, 5000),
   lists: (b: string) => req<{ machine: string; lists: ListInfo[] }>(b, "/v1/lists", {}, 5000),
+  // A new list, on the mesh this phone reaches that computer through. 409: the name is taken. With
+  // `assistant` (owners only, whoami's can_assist) the computer sets one up too, which takes a while.
+  createList: (b: string, title: string, assistant = false) =>
+    req<MadeList>(b, "/v1/lists", { method: "POST", body: assistant ? { title, assistant } : { title } }, assistant ? 90000 : 8000),
+  addAssistant: (b: string, l: string) => req<MadeList>(b, `/v1/lists/${enc(l)}/assistant`, { method: "POST" }, 90000),
   context: (b: string, l: string) => req<ListContext>(b, `/v1/lists/${enc(l)}/context`),
   setContext: (b: string, l: string, c: { place: string; language: string; currency: string; notes: string; helpers: { agent: string; for?: string }[] }) =>
     req<ListContext>(b, `/v1/lists/${enc(l)}/context`, { method: "PUT", body: c }),
   list: (b: string, l: string) => req<{ list: ListInfo; items: Item[]; context?: ListContext; asks?: { from: string; title: string; at: string }[]; suggest_from?: string[] }>(b, `/v1/lists/${enc(l)}`),
   changes: (b: string, l: string, since: number) => req<{ seq: number; events: Change[]; reset?: boolean }>(b, `/v1/lists/${enc(l)}/changes?since=${since}`),
-  add: (b: string, l: string, body: { title: string; notes?: string; due?: string; who?: string; tags?: string[]; state?: string }, key?: string) =>
+  add: (b: string, l: string, body: { title?: string; notes?: string; due?: string; who?: string; tags?: string[]; state?: string }, key?: string) =>
     req<Item>(b, `/v1/lists/${enc(l)}/items`, { method: "POST", body, key }),
   patch: (b: string, l: string, id: string, body: Partial<Pick<Item, "title" | "notes" | "state" | "due" | "who" | "tags" | "summary">>, key?: string) =>
     req<Item>(b, `/v1/lists/${enc(l)}/items/${enc(id)}`, { method: "PATCH", body, key }),

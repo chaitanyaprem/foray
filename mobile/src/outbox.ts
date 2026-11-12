@@ -2,13 +2,21 @@
 // does, oldest first. The service decides what is true; the phone only replays what was done.
 import { api, ApiError } from "./api";
 import { store } from "./store";
-import { Item, NewOp, OutOp, UNSENT_PREFIX, isUnsentId, remapOps } from "./model";
+import { Item, NewOp, OutOp, UNSENT_PREFIX, isUnsentId, remapOps, provisionalTitle } from "./model";
 
 /** Send one write, with its outbox id as the Idempotency-Key: if the answer to a first try was lost
  *  and the write goes out again from the outbox, the service applies it once (design §7.1).
  *  An unsent item's id can't be sent: the caller queues those. */
 export function sendOp(base: string, list: string, op: OutOp): Promise<Item> {
-  if (op.kind === "add") return api.add(base, list, op.body, op.id);
+  if (op.kind === "add") {
+    // Notes only, to a service from before titles were optional: it answers 400, so send the
+    // provisional title the newer service would have made.
+    if ((op.body.title || "").trim()) return api.add(base, list, op.body, op.id);
+    return api.add(base, list, op.body, op.id).catch((e) => {
+      if (!(e instanceof ApiError) || e.status !== 400) throw e;
+      return api.add(base, list, { ...op.body, title: provisionalTitle(op.body.notes) || "Untitled" }, op.id + "-t");
+    });
+  }
   if (op.kind === "patch") return api.patch(base, list, op.item, op.body, op.id);
   return api.comment(base, list, op.item, op.text, op.id);
 }
@@ -73,7 +81,7 @@ async function doFlush(base: string): Promise<Flushed> {
       if (offline(e)) { res.left = (await pending(base)).length; break; }
       // The service said no (it's read-only for this phone, the item is gone…): drop the write and say so.
       await store.updateOutbox((ops) => ops.filter((o) => o.id !== next.id));
-      const what = next.kind === "add" ? `Adding “${next.body.title}”` : next.kind === "comment" ? "A note" : "A change";
+      const what = next.kind === "add" ? `Adding “${next.body.title || provisionalTitle(next.body.notes)}”` : next.kind === "comment" ? "A note" : "A change";
       res.failed.push(`${what} wasn't accepted: ${e instanceof Error ? e.message : String(e)}`);
     }
   }

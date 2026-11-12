@@ -10,13 +10,13 @@ import DateTimePicker from "@react-native-community/datetimepicker";
 import * as Notifications from "expo-notifications";
 import * as Clipboard from "expo-clipboard";
 import { parseMarkdown, stripMarkdown, previewLine, Inline, Block } from "./src/md";
-import { api, ApiError } from "./src/api";
+import { api, ApiError, MadeList } from "./src/api";
 import { store, Machine } from "./src/store";
 import { checkAll, findLists, Found } from "./src/poll";
 import { enqueue, flush, makeOp, offline, pending, sendOp } from "./src/outbox";
 import { registerBackground } from "./src/background";
 import { findAgents } from "./src/agents";
-import { Item, ListInfo, ListContext, State, applyChanges, dueBucket, dueLabel, whoLabel, hasContext, isQuestion, validAgent, trustProblems, Helper, arrange, SORTS, GROUPS, SortBy, GroupBy, HELP_KINDS, baseUrl, itemRef, parseForayLink, NewOp, OutOp, withOutbox, mergeFound, isUnsentId } from "./src/model";
+import { Item, ListInfo, ListContext, State, applyChanges, dueBucket, dueLabel, whoLabel, hasContext, isQuestion, validAgent, trustProblems, Helper, arrange, SORTS, GROUPS, SortBy, GroupBy, HELP_KINDS, baseUrl, itemRef, parseForayLink, parseShareLink, NewOp, OutOp, withOutbox, mergeFound, isUnsentId, listTargets, ListTarget, autoTitled } from "./src/model";
 
 // The Shrooms palette, dark like the Basecamp view and the Shrooms app. Colour carries meaning:
 // phosphor = primary / done, amber = overdue or needs attention, rust = errors, violet = the
@@ -36,7 +36,7 @@ Notifications.setNotificationHandler({
   handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),
 });
 
-type Open = { base: string; list: ListInfo };
+type Open = { base: string; list: ListInfo; draft?: string };   // draft: text shared from another app, for the capture box
 
 // Bottom padding that keeps inputs above the keyboard. With Android's edge-to-edge layout the window
 // often doesn't shrink for the keyboard; when it does, only the part it didn't cover is padded.
@@ -81,6 +81,7 @@ function Main() {
   const [unreachable, setUnreachable] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState<Open | null>(null);
+  const [shared, setShared] = useState<string | null>(null);   // text shared from another app, waiting for a list
   const [openItem, setOpenItem] = useState<string | null>(null);
   const [settings, setSettings] = useState(false);
   const [stale, setStale] = useState<Set<string>>(new Set());   // computers whose lists are shown from the copy
@@ -121,6 +122,9 @@ function Main() {
   // foray://item?address=…&list=…&id=…: an item's reference; adds its machine if this phone lacks it,
   // then opens the list and the item.
   const onLink = useCallback(async (url: string | null) => {
+    // Shared from another app: pick a list, and the text is waiting in its capture box.
+    const sharedText = parseShareLink(url);
+    if (sharedText) { setShared(sharedText); setOpen(null); setOpenItem(null); return; }
     const l = parseForayLink(url);
     if (!l) return;
     const ms = await store.machines();
@@ -164,7 +168,8 @@ function Main() {
   }, [open, show, countUnsent]);
 
   if (machines === null) return <View style={{ flex: 1 }} />;
-  if (open) return <ListScreen key={open.base + "|" + open.list.name + "|" + (openItem || "")} base={open.base} info={open.list} initialItem={openItem} onBack={() => { setOpen(null); setOpenItem(null); refresh(); }} />;
+  if (open) return <ListScreen key={open.base + "|" + open.list.name + "|" + (openItem || "") + "|" + (open.draft ? "s" : "")} base={open.base} info={open.list} initialItem={openItem}
+    initialDraft={open.draft} onBack={() => { setOpen(null); setOpenItem(null); refresh(); }} />;
 
   const byMesh = new Map<string, Found[]>();
   for (const f of found) { const k = f.list.mesh; (byMesh.get(k) || byMesh.set(k, []).get(k)!).push(f); }
@@ -176,6 +181,13 @@ function Main() {
         <Pressable hitSlop={10} onPress={() => setSettings(true)}><Text style={s.headerLink}>Computers</Text></Pressable>
       </View>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }} refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} colors={[C.accent]} progressBackgroundColor={C.card} />}>
+        {!!shared && (
+          <View style={[s.card, { borderColor: C.accent, borderWidth: 1 }]}>
+            <Text style={s.body}>Add this to a list: pick one below.</Text>
+            <Text style={s.sub} numberOfLines={4}>{shared}</Text>
+            <Pressable hitSlop={8} onPress={() => setShared(null)}><Text style={[s.fold, { color: C.sub }]}>Never mind</Text></Pressable>
+          </View>
+        )}
         {machines.length === 0 && <AddMachine first onAdded={refresh} />}
         {machines.length > 0 && found.length === 0 && !loading && (
           <View style={s.card}>
@@ -191,7 +203,7 @@ function Main() {
               const todo = (c.open || 0) + (c.inbox || 0);
               const n = unsent[f.base + "|" + f.list.name] || 0;
               return (
-                <Pressable key={f.base + f.list.name} style={s.listCard} onPress={() => setOpen({ base: f.base, list: f.list })}>
+                <Pressable key={f.base + f.list.name} style={s.listCard} onPress={() => { setOpen({ base: f.base, list: f.list, draft: shared || undefined }); setShared(null); }}>
                   <Text style={s.listTitle}>{f.list.title || f.list.name}</Text>
                   <Text style={s.sub}>{[todo ? `${todo} to do` : "Nothing to do", c.waiting ? `${c.waiting} waiting` : "", stale.has(f.base) ? "as last seen" : ""].filter(Boolean).join(" · ")}</Text>
                   {n > 0 && <Text style={[s.sub, { color: C.warn }]}>{n === 1 ? "1 change" : `${n} changes`} not sent yet</Text>}
@@ -200,11 +212,84 @@ function Main() {
             })}
           </View>
         ))}
+        {found.length > 0 && <NewList targets={listTargets(found).filter((t) => !stale.has(t.base))} showMesh={byMesh.size > 1}
+          onMade={(base, list) => {
+            setOpen({ base, list }); setOpenItem(null);
+            if (list.assistant_error) Alert.alert("The list is made, without an assistant", list.assistant_error);
+          }} />}
         {unreachable.length > 0 && found.length > 0 && <Text style={s.hint}>Not answering right now: {unreachable.join(", ")}</Text>}
       </ScrollView>
       <Modal visible={settings} animationType="slide" onRequestClose={() => setSettings(false)}>
         <Settings onClose={() => { setSettings(false); refresh(); }} />
       </Modal>
+    </View>
+  );
+}
+
+// "+ New list": a title, and where when lists come from more than one computer. Made on the mesh
+// the chosen computer is reached through (POST /v1/lists), then opened. Needs that computer to
+// answer now: unlike items, a new list isn't queued.
+function NewList({ targets, showMesh, onMade }: { targets: ListTarget[]; showMesh: boolean; onMade: (base: string, list: MadeList) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [title, setTitle] = useState("");
+  const [where, setWhere] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [canAssist, setCanAssist] = useState<Record<string, boolean>>({});   // base → whoami's can_assist
+  const [assistant, setAssistant] = useState(false);
+  const chosen = targets[Math.min(where, targets.length - 1)]?.base;
+  // An assistant is only for the computer's owners: ask the chosen computer whether this phone is one.
+  useEffect(() => {
+    if (!editing || !chosen || chosen in canAssist) return;
+    api.whoami(chosen).then((w) => setCanAssist((c) => ({ ...c, [chosen]: !!w.can_assist }))).catch(() => {});
+  }, [editing, chosen]);   // eslint-disable-line react-hooks/exhaustive-deps
+  if (!editing) return (
+    <Pressable hitSlop={8} onPress={() => setEditing(true)}><Text style={s.headerLink}>+ New list</Text></Pressable>
+  );
+  const t = targets[Math.min(where, targets.length - 1)];
+  const withAssistant = assistant && !!t && !!canAssist[t.base];
+  const label = (x: ListTarget) => showMesh ? `${cap(x.mesh)} · ${x.machine}` : x.machine;
+  const make = async () => {
+    const tt = title.trim();
+    if (!tt || !t) return;
+    setBusy(true);
+    try {
+      const list = await api.createList(t.base, tt, withAssistant);
+      setEditing(false); setTitle(""); setAssistant(false);
+      onMade(t.base, list);
+    } catch (e: any) {
+      const msg = e instanceof ApiError && e.status === 409 ? "There's already a list with that name. Try another title."
+        : e instanceof ApiError && e.status === 403 ? "That computer doesn't know this phone, so it can't make a list for it."
+        : e?.message || "Couldn't make the list.";
+      Alert.alert("No new list", msg);
+    } finally { setBusy(false); }
+  };
+  return (
+    <View style={s.card}>
+      <Text style={s.cardTitle}>New list</Text>
+      <TextInput style={[s.input, { marginTop: 10 }]} value={title} onChangeText={setTitle} placeholder="Title, e.g. Weekend shopping" placeholderTextColor={C.faint}
+        autoFocus onSubmitEditing={make} />
+      {targets.length > 1 && (
+        <View style={[s.chips, { marginTop: 10 }]}>
+          {targets.map((x, i) => (
+            <Pressable key={x.base} style={[s.chip, i === where && s.chipOn]} onPress={() => setWhere(i)}><Text style={s.chipT}>{label(x)}</Text></Pressable>
+          ))}
+        </View>
+      )}
+      {targets.length === 0 && <Text style={[s.hint, { marginTop: 10 }]}>None of the computers keeping your lists is answering right now.</Text>}
+      {!!t && canAssist[t.base] && (
+        <View style={{ marginTop: 10 }}>
+          <View style={s.chips}>
+            <Pressable style={[s.chip, assistant && s.chipOn]} onPress={() => setAssistant((a) => !a)}><Text style={s.chipT}>{assistant ? "✓ " : ""}With an assistant</Text></Pressable>
+          </View>
+          <Text style={[s.hint, { marginTop: 6 }]}>An assistant on {t.machine} helps with the list's items. Setting it up takes a moment.</Text>
+        </View>
+      )}
+      <View style={{ flexDirection: "row", gap: 10, marginTop: 10 }}>
+        <Pressable onPress={make} disabled={busy || !title.trim() || !t} style={[s.primaryBtn, { flex: 1 }, (busy || !title.trim() || !t) && { opacity: 0.5 }]}>
+          <Text style={s.primaryBtnT}>{busy ? (withAssistant ? "Making it and its assistant…" : "Making…") : "Make the list"}</Text>
+        </Pressable>
+        <Pressable onPress={() => { setEditing(false); setTitle(""); }} style={[s.chip, { justifyContent: "center", paddingHorizontal: 16 }]}><Text style={s.chipT}>Cancel</Text></Pressable>
+      </View>
     </View>
   );
 }
@@ -268,7 +353,7 @@ function Settings({ onClose }: { onClose: () => void }) {
 }
 
 // ── one list ─────────────────────────────────────────────────────────────────
-function ListScreen({ base, info, initialItem, onBack }: { base: string; info: ListInfo; initialItem: string | null; onBack: () => void }) {
+function ListScreen({ base, info, initialItem, initialDraft, onBack }: { base: string; info: ListInfo; initialItem: string | null; initialDraft?: string; onBack: () => void }) {
   const [list, setList] = useState<ListInfo>(info);
   const [items, setItems] = useState<Item[]>([]);
   const [asks, setAsks] = useState<{ from: string; title: string }[]>([]);
@@ -276,7 +361,16 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
   const [error, setError] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [me, setMe] = useState("");
-  const [draft, setDraft] = useState("");
+  const [canAssist, setCanAssist] = useState(false);   // whoami: this phone is one of the computer's owners
+  const [assisting, setAssisting] = useState(false);
+  // Capture: one box of free text, sent as the item's notes; the list's assistant names it.
+  const [draft, setDraft] = useState(initialDraft || "");
+  const [more, setMore] = useState(false);
+  const [mTitle, setMTitle] = useState("");
+  const [mDue, setMDue] = useState("");
+  const [mWho, setMWho] = useState("");
+  const [mTags, setMTags] = useState("");
+  const [mPicker, setMPicker] = useState(false);
   const [showDone, setShowDone] = useState(false);
   const [showSuggested, setShowSuggested] = useState(false);
   const [sel, setSel] = useState<string | null>(initialItem);
@@ -345,6 +439,7 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
       if (!w) return;
       if (w.name) { setMe(w.name); const m = await store.me(); m[base] = w.name; await store.setMe(m); }
       setReadOnly(w.can_write === false);
+      setCanAssist(!!w.can_assist);
     }).catch(() => {});
   }, [base]);   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -384,13 +479,20 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
       Alert.alert("Couldn't do that", msg(e)); return false;
     }
   };
+  const canAdd = !!draft.trim() || !!mTitle.trim();
   const addOne = async () => {
-    const t = draft.trim();
-    if (!t) return;
-    setDraft("");
-    const ok = await write({ kind: "add", body: { title: t, state: "open" } });
-    if (!ok) setDraft(t);
+    const t = draft.trim(), title = mTitle.trim();
+    if (!t && !title) return;
+    const tags = mTags.split(",").map((x) => x.trim().replace(/^#/, "")).filter(Boolean);
+    const body = { state: "open", ...(t ? { notes: t } : {}), ...(title ? { title } : {}),
+                   ...(mDue ? { due: mDue } : {}), ...(mWho.trim() ? { who: mWho.trim() } : {}), ...(tags.length ? { tags } : {}) };
+    const keep = { t, title, due: mDue, who: mWho, tags: mTags };
+    setDraft(""); setMTitle(""); setMDue(""); setMWho(""); setMTags(""); setMore(false);
+    Keyboard.dismiss();
+    const ok = await write({ kind: "add", body });
+    if (!ok) { setDraft(keep.t); setMTitle(keep.title); setMDue(keep.due); setMWho(keep.who); setMTags(keep.tags); setMore(!!(keep.title || keep.due || keep.who || keep.tags)); }
   };
+  const knownWhoAll = useMemo(() => [...new Set(items.map((x) => (x.who || "").trim()).filter(Boolean))].slice(0, 6), [items]);
   const toggleDone = (it: Item) => write({ kind: "patch", item: it.id, body: { state: it.state === "done" ? "open" : "done" } }, it.state === "done" ? "Back on the list" : "Done");
   // What's shown: the service's items with this phone's unsent writes on top.
   const shownItems = useMemo(() => withOutbox(items, unsent, me), [items, unsent, me]);
@@ -416,10 +518,11 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
           {done && <Text style={{ fontFamily: MONO, color: C.bg, fontSize: 13, fontWeight: "700" }}>✓</Text>}
         </Pressable>
         <View style={{ flex: 1 }}>
-          <Text style={[s.body, done && { color: C.faint, textDecorationLine: "line-through" }]}>{it.title}</Text>
+          <Text style={[s.body, autoTitled(it) && { fontStyle: "italic", color: C.sub }, done && { color: C.faint, textDecorationLine: "line-through" }]}>{it.title}</Text>
           {(() => {
             const bits = [
               it.unsent ? "not sent yet" : "",
+              autoTitled(it) && !done ? (list.session ? "naming…" : "untitled") : "",
               it.due ? dueLabel(it.due, now) : "",
               it.who || "",
               ...(it.tags || []).map((t) => "#" + t),
@@ -465,10 +568,37 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
         </Pressable>
       </View>
       {!readOnly && (
-        <View style={s.addBar}>
-          <TextInput style={[s.input, { flex: 1 }]} value={draft} onChangeText={setDraft} placeholder="Add something…" placeholderTextColor={C.faint}
-            onSubmitEditing={addOne} returnKeyType="done" blurOnSubmit={false} />
-          <Pressable onPress={addOne} disabled={!draft.trim()} style={[s.primaryBtn, { paddingHorizontal: 16 }, !draft.trim() && { opacity: 0.5 }]}><Text style={s.primaryBtnT}>Add</Text></Pressable>
+        <View style={s.capture}>
+          <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-end" }}>
+            <TextInput style={[s.input, { flex: 1, maxHeight: 140, textAlignVertical: "top" }]} value={draft} onChangeText={setDraft}
+              placeholder="What do you need to do?" placeholderTextColor={C.faint} multiline maxLength={8000} />
+            <Pressable onPress={addOne} disabled={!canAdd} style={[s.primaryBtn, { paddingHorizontal: 16 }, !canAdd && { opacity: 0.5 }]}><Text style={s.primaryBtnT}>Add</Text></Pressable>
+          </View>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Pressable hitSlop={8} onPress={() => setMore(!more)}><Text style={s.fold}>{more ? "Less" : "More…"}</Text></Pressable>
+            {!more && !!draft.trim() && <Text style={[s.sub, { color: C.faint }]} numberOfLines={1}>{list.session ? "The assistant names it" : "Named from the first words"}</Text>}
+          </View>
+          {more && (
+            <View style={{ gap: 6 }}>
+              <TextInput style={s.input} value={mTitle} onChangeText={setMTitle} placeholder="Title (else the assistant names it)" placeholderTextColor={C.faint} maxLength={200} />
+              <View style={s.chips}>
+                <Text style={[s.sub, { marginRight: 4 }]}>{mDue ? dueLabel(mDue, now) : "No date"}</Text>
+                <Pressable style={s.chip} onPress={() => setMDue(isoDay(now))}><Text style={s.chipT}>Today</Text></Pressable>
+                <Pressable style={s.chip} onPress={() => setMDue(isoDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)))}><Text style={s.chipT}>Tomorrow</Text></Pressable>
+                <Pressable style={s.chip} onPress={() => setMPicker(true)}><Text style={s.chipT}>Pick…</Text></Pressable>
+                {!!mDue && <Pressable style={s.chip} onPress={() => setMDue("")}><Text style={s.chipT}>Clear</Text></Pressable>}
+              </View>
+              {mPicker && (
+                <DateTimePicker value={/^\d{4}-\d{2}-\d{2}$/.test(mDue) ? new Date(mDue + "T12:00:00") : now} mode="date"
+                  onChange={(e, d) => { setMPicker(false); if (e.type === "set" && d) setMDue(isoDay(d)); }} />
+              )}
+              <TextInput style={s.input} value={mWho} onChangeText={setMWho} placeholder="Who (anyone)" placeholderTextColor={C.faint} />
+              {knownWhoAll.length > 0 && (
+                <View style={s.chips}>{knownWhoAll.map((w) => <Pressable key={w} style={[s.chip, mWho === w && { borderColor: C.accent }]} onPress={() => setMWho(w)}><Text style={s.chipT}>{w}</Text></Pressable>)}</View>
+              )}
+              <TextInput style={s.input} value={mTags} onChangeText={setMTags} placeholder="Tags, e.g. car, shopping" placeholderTextColor={C.faint} autoCapitalize="none" />
+            </View>
+          )}
         </View>
       )}
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 8, gap: 14 }} refreshControl={<RefreshControl refreshing={false} onRefresh={load} colors={[C.accent]} progressBackgroundColor={C.card} />} keyboardShouldPersistTaps="handled">
@@ -476,6 +606,24 @@ function ListScreen({ base, info, initialItem, onBack }: { base: string; info: L
         {away && <Text style={s.hint}>The computer with this list isn't answering. This is what the phone last saw; changes are kept here and sent when it answers.</Text>}
         {unsent.length > 0 && !away && <Text style={[s.hint, { color: C.warn }]}>{unsent.length === 1 ? "1 change" : `${unsent.length} changes`} not sent yet. Sending…</Text>}
         {readOnly && <Text style={s.hint}>This phone can look at the list but not change it.</Text>}
+        {canAssist && !list.session && !away && loaded && (
+          <View style={s.card}>
+            <Text style={s.body}>This list has no assistant.</Text>
+            <Text style={s.sub}>One can help with its items: find things out, compare, plan. Only you can add it, as an owner of this computer.</Text>
+            <Pressable disabled={assisting} style={[s.primaryBtn, { marginTop: 10 }, assisting && { opacity: 0.5 }]} onPress={async () => {
+              setAssisting(true);
+              try {
+                const l = await api.addAssistant(base, info.name);
+                setList(l);
+                if (l.assistant_error) Alert.alert("No assistant yet", l.assistant_error);
+                else if (l.session) toast("The assistant is ready");
+              } catch (e: any) { Alert.alert("No assistant yet", e?.message || "Couldn't set it up."); }
+              finally { setAssisting(false); }
+            }}>
+              <Text style={s.primaryBtnT}>{assisting ? "Setting it up…" : "Add an assistant"}</Text>
+            </Pressable>
+          </View>
+        )}
         {asks.map((a) => (
           <View key={a.from} style={[s.card, { backgroundColor: C.accentSoft }]}>
             <Text style={s.body}>{a.from} would like to suggest things for this list.</Text>
@@ -837,7 +985,8 @@ function ItemSheet({ base, list, item, me, readOnly, items, helpers, onClose, on
         {!readOnly && dirty ? <Pressable hitSlop={10} onPress={save}><Text style={[s.headerLink, { fontWeight: "700" }]}>Save</Text></Pressable> : <View style={{ width: 40 }} />}
       </View>
         <ScrollView ref={scroller} contentContainerStyle={{ padding: 16, gap: 12 }} keyboardShouldPersistTaps="handled">
-          <TextInput style={s.titleInput} value={title} onChangeText={setTitle} editable={!readOnly} multiline />
+          <TextInput style={[s.titleInput, autoTitled(item) && title === item.title && { fontStyle: "italic" }]} value={title} onChangeText={setTitle} editable={!readOnly} multiline />
+          {autoTitled(item) && <Text style={[s.sub, { color: C.violet }]}>{list.session ? "A title from the first words, until the assistant names it. Change it to make it yours." : "A title from the first words. Change it to make it yours."}</Text>}
           <SummaryBox item={item} list={list} me={me} readOnly={readOnly}
             save={(text) => patch({ summary: text }, text ? "Summary saved" : "Summary removed")} />
           <View style={s.chips}>
@@ -974,6 +1123,7 @@ const s = StyleSheet.create({
   primaryBtn: { backgroundColor: C.accent, borderRadius: 8, paddingVertical: 10, alignItems: "center", justifyContent: "center" },
   primaryBtnT: { color: C.bg, fontSize: 13, fontWeight: "700", fontFamily: MONO },
   addBar: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
+  capture: { gap: 6, paddingHorizontal: 16, paddingBottom: 8 },
   row: { flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 12, paddingVertical: 11 },
   sep: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: C.line },
   check: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: C.sub, alignItems: "center", justifyContent: "center", marginTop: 0 },

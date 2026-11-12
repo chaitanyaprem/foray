@@ -12,6 +12,7 @@ export interface Item {
   added_by?: string; suggested_by?: string; created?: string; updated?: string;
   comments?: Comment[]; help?: Help[]; calendar?: string;
   summary?: string; summary_by?: string;   // what's known about it, in markdown; usually the assistant's
+  title_by?: string;   // "auto": a provisional title from the notes, until the list's assistant names it
   unsent?: boolean;   // changed on this phone while its computer didn't answer: in the outbox, not sent yet
 }
 export interface ListInfo {
@@ -262,6 +263,19 @@ export type ForayLink =
   | { kind: "add"; address: string; port: number }
   | { kind: "item"; address: string; port: number; list: string; id: string };
 /** foray://add?address=…[&port=N] and foray://item?address=…&list=…&id=…[&port=N]; anything else is null. */
+/** Text shared from another app: the activity turns it into foray://share?text=… (withShareText). */
+export function parseShareLink(url: string | null | undefined): string | null {
+  const m = /^foray:\/\/share\?(.*)$/.exec(url || "");
+  if (!m) return null;
+  for (const kv of m[1].split("&")) {
+    const i = kv.indexOf("=");
+    if (i > 0 && kv.slice(0, i) === "text") {
+      try { const t = decodeURIComponent(kv.slice(i + 1).replace(/\+/g, "%20")).trim(); return t || null; } catch { return null; }
+    }
+  }
+  return null;
+}
+
 export function parseForayLink(url: string | null | undefined): ForayLink | null {
   const m = /^foray:\/\/(add|item)\/?(?:\?(.*))?$/.exec((url || "").trim());
   if (!m) return null;
@@ -283,7 +297,19 @@ export function parseForayLink(url: string | null | undefined): ForayLink | null
 // An add, an update or a comment made while the list's computer doesn't answer is kept here and sent
 // when it does, oldest first. Nothing merges on the phone: the service decides, and the next catch-up
 // shows what it decided. Until then the list shows the writes on top of the kept copy, marked unsent.
-export type AddBody = { title: string; notes?: string; due?: string; who?: string; tags?: string[]; state?: string };
+export type AddBody = { title?: string; notes?: string; due?: string; who?: string; tags?: string[]; state?: string };
+
+/** The title the service gives an item added without one (until the assistant names it): the first
+ * words of its notes, cut at about 60 characters with "…". Shown for items kept on the phone. */
+export function provisionalTitle(notes: string | undefined, max = 60): string {
+  const text = (notes || "").replace(/\s+/g, " ").trim();
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max + 1);
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max / 2 ? cut.slice(0, sp) : text.slice(0, max)).replace(/[\s,.;:!?-]+$/, "") + "…";
+}
+/** Named by the service from the notes, not yet by the assistant or a person. */
+export const autoTitled = (it: Pick<Item, "title_by">) => it.title_by === "auto";
 export type PatchBody = Partial<Pick<Item, "title" | "notes" | "state" | "due" | "who" | "tags" | "summary">>;
 export type NewOp = { kind: "add"; body: AddBody } | { kind: "patch"; item: string; body: PatchBody } | { kind: "comment"; item: string; text: string };
 export type OutOp = NewOp & { id: string; at: string; base: string; list: string };
@@ -299,14 +325,17 @@ export function withOutbox(items: Item[], ops: OutOp[], me: string): Item[] {
   for (const op of ops) {
     if (op.kind === "add") {
       const b = op.body;
-      byId.set(op.id, { id: op.id, title: b.title, notes: b.notes, due: b.due, who: b.who, tags: b.tags,
-        state: (b.state as State) || "open", added_by: me, created: op.at, updated: op.at, unsent: true });
+      const named = !!(b.title || "").trim();
+      byId.set(op.id, { id: op.id, title: named ? b.title! : provisionalTitle(b.notes), notes: b.notes, due: b.due, who: b.who, tags: b.tags,
+        state: (b.state as State) || "open", added_by: me, created: op.at, updated: op.at, unsent: true,
+        ...(named ? {} : { title_by: "auto" }) });
       order.push(op.id);
       continue;
     }
     const cur = byId.get(op.item);
     if (!cur) continue;   // gone from the list: the service will say what happened when it's sent
-    if (op.kind === "patch") byId.set(op.item, { ...cur, ...op.body, updated: op.at, unsent: true });
+    // A person's title is theirs: the service clears title_by, and so does the phone meanwhile.
+    if (op.kind === "patch") byId.set(op.item, { ...cur, ...op.body, ...(op.body.title !== undefined ? { title_by: undefined } : {}), updated: op.at, unsent: true });
     else byId.set(op.item, { ...cur, comments: [...(cur.comments || []), { by: me, at: op.at, text: op.text, unsent: true }], unsent: true });
   }
   return order.map((id) => byId.get(id)!).filter(Boolean);
@@ -322,4 +351,18 @@ export function mergeFound<T extends { base: string; list: { mesh: string; title
   const ok = new Set(answered);
   const out = [...prev.filter((f) => !ok.has(f.base)), ...fresh];
   return out.sort((a, b) => a.list.mesh.localeCompare(b.list.mesh) || (a.list.title || a.list.name).localeCompare(b.list.title || b.list.name));
+}
+
+/** Where a new list can be made: one entry per computer already keeping lists, with its mesh (a
+ *  list is made on the mesh the request comes from, so the computer's address decides it). */
+export interface ListTarget { base: string; machine: string; mesh: string }
+export function listTargets(found: { base: string; machine: string; list: { mesh: string } }[]): ListTarget[] {
+  const seen = new Set<string>();
+  const out: ListTarget[] = [];
+  for (const f of found) {
+    if (seen.has(f.base)) continue;
+    seen.add(f.base);
+    out.push({ base: f.base, machine: f.machine, mesh: f.list.mesh });
+  }
+  return out.sort((a, b) => a.mesh.localeCompare(b.mesh) || a.machine.localeCompare(b.machine));
 }
