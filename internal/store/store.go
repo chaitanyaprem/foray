@@ -44,7 +44,11 @@ func ValidState(s string) bool { return states[s] }
 type Item struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	Notes string `json:"notes,omitempty"`
+	// TitleBy is TitleAuto while the title is only the first words of the
+	// notes, until the list's session names the item; empty once a person
+	// gave it, or the session's name for the one it gave.
+	TitleBy string `json:"title_by,omitempty"`
+	Notes   string `json:"notes,omitempty"`
 	// Summary is what is known about the item, in markdown: the gist, the
 	// facts that matter, the links to act on and the sources. The session
 	// writes and keeps it current; people may edit it, and SummaryBy says
@@ -295,12 +299,42 @@ type New struct {
 	SuggestedBy string   `json:"suggested_by"`
 }
 
+// TitleAuto marks a title made from the first words of the notes, which the
+// list's session replaces when it triages the item.
+const TitleAuto = "auto"
+
+// provisional is a title from the notes' first words: something to read in
+// the list until the session names the item.
+func provisional(notes string) string {
+	const max = 60
+	words := strings.Fields(notes)
+	t := ""
+	for _, w := range words {
+		next := strings.TrimSpace(t + " " + w)
+		if len([]rune(next)) > max {
+			if t == "" {
+				return string([]rune(next)[:max-1]) + "…"
+			}
+			return t + "…"
+		}
+		t = next
+	}
+	return t
+}
+
 // Add adds an item. A person's item is open; one an agent suggested is
-// Suggested until the list's session decides on it.
+// Suggested until the list's session decides on it. With notes and no title,
+// the item is written down as it is and named later (TitleAuto): what
+// somebody types in passing is the task with its context, not a title.
 func (l *List) Add(by string, n New) (Item, error) {
 	title := strings.TrimSpace(n.Title)
+	titleBy := ""
 	if title == "" {
-		return Item{}, errors.New("an item needs a title")
+		title = provisional(n.Notes)
+		titleBy = TitleAuto
+	}
+	if title == "" {
+		return Item{}, errors.New("an item needs a title or notes")
 	}
 	if err := checkDue(n.Due); err != nil {
 		return Item{}, err
@@ -316,7 +350,7 @@ func (l *List) Add(by string, n New) (Item, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	it := Item{ID: l.newID(), Title: title, Notes: strings.TrimSpace(n.Notes), State: state,
+	it := Item{ID: l.newID(), Title: title, TitleBy: titleBy, Notes: strings.TrimSpace(n.Notes), State: state,
 		Due: strings.TrimSpace(n.Due), Who: strings.TrimSpace(n.Who), Tags: cleanTags(n.Tags),
 		AddedBy: by, SuggestedBy: n.SuggestedBy, Created: l.now().UTC()}
 	return l.write(by, "add", it)
@@ -332,6 +366,9 @@ type Patch struct {
 	Who      *string   `json:"who"`
 	Tags     *[]string `json:"tags"`
 	Calendar *string   `json:"calendar"`
+	// TitleBy is set by the service, never read from a request: who the
+	// title is from, when Title changes it.
+	TitleBy string `json:"-"`
 }
 
 // Update changes an item.
@@ -348,7 +385,11 @@ func (l *List) Update(by, id string, p Patch) (Item, error) {
 		if t == "" {
 			return Item{}, errors.New("an item needs a title")
 		}
-		it.Title = t
+		if t != it.Title {
+			it.Title = t
+			// A person's title is theirs; the session's is marked as its own.
+			it.TitleBy = p.TitleBy
+		}
 	}
 	if p.Notes != nil {
 		it.Notes = strings.TrimSpace(*p.Notes)

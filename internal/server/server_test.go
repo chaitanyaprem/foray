@@ -561,3 +561,39 @@ func TestOnlyOwnersStartAssistants(t *testing.T) {
 		t.Errorf("this machine giving House an assistant: %d %v", code, out)
 	}
 }
+
+// Typed in passing, an item is its words: the service titles it with their
+// beginning, the session names it, and a title a person gave stays theirs.
+func TestAnItemWithoutATitleIsNamedByTheSession(t *testing.T) {
+	f := newFixture(t)
+	words := "need new winter tyres for the Octavia, 205/55 R16, compare prices at the shops near us and what a change costs"
+	code, it := f.call(t, f.home, "POST", "/v1/lists/home/items", map[string]string{"notes": words}, nil)
+	if code != 201 || it["title_by"] != store.TitleAuto || it["notes"] != words {
+		t.Fatalf("add: %d %v", code, it)
+	}
+	if title := it["title"].(string); !strings.HasPrefix(title, "need new winter tyres") || !strings.HasSuffix(title, "…") || len([]rune(title)) > 61 {
+		t.Fatalf("provisional title %q", title)
+	}
+	if told := f.told(); len(told) != 1 || !strings.Contains(told[0], "without a title") || !strings.Contains(told[0], "205/55 R16") {
+		t.Fatalf("the session was not given the words: %v", told)
+	}
+	id := it["id"].(string)
+	session := map[string]string{AsHeader: "foray-home"}
+	_, got := f.call(t, f.local, "PATCH", "/v1/lists/home/items/"+id, map[string]string{"title": "Winter tyres for the Octavia"}, session)
+	if got["title"] != "Winter tyres for the Octavia" || got["title_by"] != "foray-home" {
+		t.Fatalf("the session's title: %v", got)
+	}
+	// A person renames it: theirs now, and the session cannot take it back.
+	_, got = f.call(t, f.home, "PATCH", "/v1/lists/home/items/"+id, map[string]string{"title": "Tyres"}, nil)
+	if got["title"] != "Tyres" || got["title_by"] != nil {
+		t.Fatalf("a person's title: %v", got)
+	}
+	_, got = f.call(t, f.local, "PATCH", "/v1/lists/home/items/"+id, map[string]string{"title": "Winter tyres", "due": "2026-11-20"}, session)
+	if got["title"] != "Tyres" || got["due"] != "2026-11-20" {
+		t.Fatalf("the session overwrote a person's title, or lost the rest of its change: %v", got)
+	}
+	// Neither a title nor notes is still nothing to add.
+	if code, _ := f.call(t, f.home, "POST", "/v1/lists/home/items", map[string]string{}, nil); code != 400 {
+		t.Fatalf("an empty item: %d", code)
+	}
+}

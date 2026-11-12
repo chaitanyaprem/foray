@@ -677,7 +677,13 @@ func (s *Server) add(w http.ResponseWriter, r *http.Request, l *list, by string)
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	s.tell(l, by, fmt.Sprintf("[foray %s] %s added %q (item %s). Triage it.", l.conf.Name, by, it.Title, it.ID))
+	if it.TitleBy == store.TitleAuto {
+		// The words themselves, since the title is only their beginning.
+		s.tell(l, by, fmt.Sprintf("[foray %s] %s added an item without a title (item %s): %q. Give it a title and triage it.",
+			l.conf.Name, by, it.ID, clipText(it.Notes, 600)))
+	} else {
+		s.tell(l, by, fmt.Sprintf("[foray %s] %s added %q (item %s). Triage it.", l.conf.Name, by, it.Title, it.ID))
+	}
 	writeJSON(w, http.StatusCreated, it)
 }
 
@@ -687,6 +693,15 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, l *list, by stri
 		return
 	}
 	before, _ := l.store.Get(r.PathValue("id"))
+	if p.Title != nil && l.conf.Session != "" && by == l.conf.Session {
+		// The session names what was only provisionally titled; a title a
+		// person gave stays theirs, whatever the session sends.
+		if before.TitleBy != store.TitleAuto {
+			p.Title = nil
+		} else {
+			p.TitleBy = by
+		}
+	}
 	it, err := l.store.Update(by, r.PathValue("id"), p)
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -995,4 +1010,13 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func fail(w http.ResponseWriter, code int, err error) {
 	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+// clipText is s, cut at n characters for a note to the session.
+func clipText(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
 }

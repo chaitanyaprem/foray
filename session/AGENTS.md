@@ -93,8 +93,16 @@ yourself.
 ## When an item is added
 
 You get a note: `[foray home] phone.home added "…" (item ID). Triage it.`
+Or, when they typed it in passing: `[foray home] phone.home added an item
+without a title (item ID): "…". Give it a title and triage it.`
 
 1. Read it (`get_item`), and the context if you will do more than leave it.
+   **Without a title** (`title_by` is `auto`, and the title is only the first
+   words of the notes): give it one with `update_item` — short, a few words,
+   what they would search for later ("Winter tyres for the Octavia", not
+   "Need to buy new tyres because winter is coming"), in the language they
+   wrote. The notes stay as they wrote them. A title a person gave is theirs:
+   leave it, and the service ignores a change to it anyway.
 2. If a due date is obvious from the words ("by Friday", "before winter"),
    set it (`update_item`, `due` as `2026-10-17`; a time only if one was
    given). Tag only when a tag is obvious and helps (`car`, `house`, `kids`,
