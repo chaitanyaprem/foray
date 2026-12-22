@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/whoami", s.whoami)
 	mux.HandleFunc("GET /v1/lists", s.getLists)
 	mux.HandleFunc("POST /v1/lists", s.createList)
+	mux.HandleFunc("PATCH /v1/lists/{list}", s.withWriter(s.renameList))
 	mux.HandleFunc("GET /v1/lists/{list}", s.withList(s.getList))
 	mux.HandleFunc("GET /v1/lists/{list}/changes", s.withList(s.changes))
 	mux.HandleFunc("GET /v1/lists/{list}/pair", s.withList(s.pair))
@@ -334,7 +335,8 @@ func (s *Server) createList(w http.ResponseWriter, r *http.Request) {
 		// The same list asked for again — a retry whose answer was lost, or
 		// two people starting "Nákup" at once — is that list, not a refusal:
 		// the phone sends no Idempotency-Key here, and saw "already a list"
-		// for the one it had just made.
+		// for the one it had just made. Once the list is renamed, that retry
+		// no longer matches and gets 409: by then the list is long made.
 		if l.conf.Mesh == mesh && l.conf.Title == title {
 			writeJSON(w, http.StatusOK, info(l))
 			return
@@ -370,6 +372,59 @@ func (s *Server) createList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusCreated, info(l))
+}
+
+// renameList changes a list's title. Titles are display-only: the name is
+// the id, in data files, links, pairing and the assistant's session, and
+// never changes.
+func (s *Server) renameList(w http.ResponseWriter, r *http.Request, l *list, by string) {
+	var a struct {
+		Title string
+		Name  *string
+	}
+	if !decode(w, r, &a) {
+		return
+	}
+	if a.Name != nil && *a.Name != l.conf.Name {
+		fail(w, http.StatusBadRequest, errors.New("a list's name does not change"))
+		return
+	}
+	title := strings.TrimSpace(a.Title)
+	if title == "" {
+		fail(w, http.StatusBadRequest, errors.New("a list needs a title"))
+		return
+	}
+	if len(title) > 80 {
+		fail(w, http.StatusBadRequest, errors.New("a title is up to 80 characters"))
+		return
+	}
+	s.mu.Lock()
+	old := l.conf.Title
+	if old == title {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, info(l))
+		return
+	}
+	l.conf.Title = title
+	idx := -1
+	for i := range s.cfg.Lists {
+		if s.cfg.Lists[i].Name == l.conf.Name {
+			idx = i
+			s.cfg.Lists[i].Title = title
+		}
+	}
+	if err := s.cfg.Save(s.cfgPath); err != nil {
+		l.conf.Title = old
+		if idx >= 0 {
+			s.cfg.Lists[idx].Title = old
+		}
+		s.mu.Unlock()
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.mu.Unlock()
+	s.log.Info("list renamed", "list", l.conf.Name, "from", old, "to", title, "by", by)
+	writeJSON(w, http.StatusOK, info(l))
 }
 
 // mayAssist: this machine, or a device the config names as an owner.

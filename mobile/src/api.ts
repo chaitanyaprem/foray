@@ -45,6 +45,7 @@ export const api = {
   // `assistant` (owners only, whoami's can_assist) the computer sets one up too, which takes a while.
   createList: (b: string, title: string, assistant = false) =>
     req<MadeList>(b, "/v1/lists", { method: "POST", body: assistant ? { title, assistant } : { title } }, assistant ? 90000 : 8000),
+  renameList: (b: string, l: string, title: string) => req<ListInfo>(b, `/v1/lists/${enc(l)}`, { method: "PATCH", body: { title } }),
   addAssistant: (b: string, l: string) => req<MadeList>(b, `/v1/lists/${enc(l)}/assistant`, { method: "POST" }, 90000),
   context: (b: string, l: string) => req<ListContext>(b, `/v1/lists/${enc(l)}/context`),
   setContext: (b: string, l: string, c: { place: string; language: string; currency: string; notes: string; helpers: { agent: string; for?: string }[] }) =>
