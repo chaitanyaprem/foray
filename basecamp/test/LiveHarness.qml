@@ -227,6 +227,15 @@ Item {
         view.addCaptured()
         check("older service: with a title it goes", top.count("Call grandma") === 1 && box.text === "" && view.said === "", view.said)
         top.oldService = false
+        // An unsent note stays with its item: not shown on another, back when you return.
+        var two = view.items.slice(0, 2), reply = find(view, "itemReply")
+        view.selectedId = two[0].id
+        reply.text = "ask about the warranty"
+        view.selectedId = two[1].id
+        check("unsent note: not shown on another item", reply.text === "", reply.text)
+        view.selectedId = two[0].id
+        check("unsent note: back on its own item", reply.text === "ask about the warranty", reply.text)
+        reply.text = ""
         // Shown as a person would see it: More… open, the calendar out.
         view.addingMore = true
         top.click("addDue-calendar")
