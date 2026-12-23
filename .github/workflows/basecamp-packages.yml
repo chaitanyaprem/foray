@@ -17,7 +17,12 @@ on:
     paths:
       - "basecamp/**"
       - ".github/workflows/basecamp-packages.yml"
+      - "scripts/lgx-check.sh"
       - "scripts/lgx-merge-platforms.sh"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -39,9 +44,9 @@ jobs:
           # and the arm64 tablet that already runs Basecamp would lose it.
           - runner: ubuntu-24.04-arm
             variant: linux-arm64
-          # macos-14 is Apple Silicon. Basecamp ships no Intel Mac build, so
+          # macos-15 is Apple Silicon. Basecamp ships no Intel Mac build, so
           # there is no darwin-amd64 job.
-          - runner: macos-14
+          - runner: macos-15
             variant: darwin-arm64
     steps:
       - uses: actions/checkout@v4
@@ -63,12 +68,7 @@ jobs:
             nix build "$flake#lgx-portable" --print-build-logs --out-link "result-$name"
             lgx=$(find -L "result-$name" -name '*.lgx' | head -1)
             [ -n "$lgx" ] || { echo "no .lgx from $flake"; exit 1; }
-            # grep -q would close the pipe early, and pipefail then treats tar's
-            # SIGPIPE as a failure even when the variant is there.
-            case "$(tar tzf "$lgx")" in
-              *"variants/${{ matrix.variant }}/"*) ;;
-              *) echo "$name has no variants/${{ matrix.variant }}/"; tar tzf "$lgx"; exit 1 ;;
-            esac
+            ./scripts/lgx-check.sh variants "$lgx" "${{ matrix.variant }}"
             cp "$lgx" "out/${name}.lgx"
           }
           build ./basecamp/view foray
@@ -89,10 +89,9 @@ jobs:
 
       - uses: DeterminateSystems/nix-installer-action@33c9ab3ef95cd57c164d9d6eb1f9a46338538d41 # v22
 
-      # The merge tool. A newer lgx that changed merge behaviour fails the
-      # byte-identical check below, rather than publishing a quiet difference.
+      # The merge tool, pinned by commit like the actions above.
       - name: Install lgx
-        run: nix build github:logos-co/logos-package -o lgxtool
+        run: nix build github:logos-co/logos-package/4bdd9041ebfbd06c2b22134afdcd27fce8a43f3c -o lgxtool
 
       - uses: actions/download-artifact@v4
         with:
@@ -115,13 +114,7 @@ jobs:
             [ -n "$base" ] && [ -n "$arm" ] && [ -n "$mac" ] \
               || { echo "missing a variant of $name"; find parts -type f; exit 1; }
             ./scripts/lgx-merge-platforms.sh -o "merged/${name}.lgx" "$base" "$arm" "$mac"
-            listing=$(tar tzf "merged/${name}.lgx")
-            for v in linux-amd64 linux-arm64 darwin-arm64; do
-              case "$listing" in
-                *"variants/${v}/"*) ;;
-                *) echo "$name is missing variants/${v}/"; exit 1 ;;
-              esac
-            done
+            ./scripts/lgx-check.sh variants "merged/${name}.lgx"
           done
 
       - uses: actions/upload-artifact@v4

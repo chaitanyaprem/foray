@@ -12,28 +12,22 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [ -n "$(git status --porcelain)" ]; then
+if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     echo "commit first; a release is a commit CI can build" >&2
     exit 1
 fi
 
 branch=$(git rev-parse --abbrev-ref HEAD)
-if [ "$branch" = "HEAD" ]; then
-    echo "checkout a branch; the workflow is dispatched by branch name" >&2
+if [ "$branch" != "main" ]; then
+    echo "publish from main; currently on $branch" >&2
     exit 1
 fi
 
 sha=$(git rev-parse HEAD)
-if ! git fetch origin "$branch"; then
-    echo "push first; origin has no $branch" >&2
-    exit 1
-fi
-if ! remote=$(git rev-parse --verify "origin/$branch" 2>/dev/null); then
-    echo "push first; origin has no $branch" >&2
-    exit 1
-fi
+git fetch origin main
+remote=$(git rev-parse --verify origin/main)
 if [ "$sha" != "$remote" ]; then
-    echo "push first; CI builds origin/$branch ($remote), and HEAD is $sha" >&2
+    echo "HEAD ($sha) does not match origin/main ($remote); pull or push main first" >&2
     exit 1
 fi
 
@@ -83,19 +77,13 @@ for name in foray foray_core; do
         find "$dir" -type f >&2
         exit 1
     fi
-    listing=$(tar tzf "$f")
-    for v in linux-amd64 linux-arm64 darwin-arm64; do
-        case "$listing" in
-            *"variants/${v}/"*) ;;
-            *) echo "$name is missing variants/${v}/" >&2; exit 1 ;;
-        esac
-    done
+    ./scripts/lgx-check.sh variants "$f"
     pkgs+=("$f")
 done
 
 for lgx in "${pkgs[@]}"; do
-    name=$(tar xzOf "$lgx" manifest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
-    ver=$(tar xzOf "$lgx" manifest.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+    name=$(./scripts/lgx-check.sh field "$lgx" name)
+    ver=$(./scripts/lgx-check.sh field "$lgx" version)
     tag=$name-v$ver
     tmp=$(mktemp -d)
     cp "$lgx" "$tmp/$name-$ver.lgx"
@@ -106,6 +94,7 @@ for lgx in "${pkgs[@]}"; do
         gh release upload "$tag" "$tmp"/*.lgx --clobber
     else
         gh release create "$tag" "$tmp"/*.lgx \
+            --target "$sha" \
             --title "$name $ver" \
             --notes "$notes"
     fi
