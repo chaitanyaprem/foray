@@ -1174,23 +1174,42 @@ Item {
                     // The fields hold what is being typed, so they are filled from the
                     // item, not bound to it: a binding would put the saved text back
                     // whenever anything in the list changes, over words not yet saved.
-                    // The item whose values the fields show:
+                    // The item whose values the fields show, and what each field was
+                    // last filled with (only a field whose text differs was edited):
                     property string shownId: ""
+                    property string filledTitle: ""
+                    property string filledNotes: ""
+                    property string filledWho: ""
+                    property string filledTags: ""
                     function fill(it, force) {
-                        if (force || !titleEdit.activeFocus) titleEdit.text = it.title || ""
-                        if (force || !notesEdit.activeFocus) notesEdit.text = it.notes || ""
-                        if (force || !whoEdit.activeFocus) whoEdit.text = it.who || ""
-                        if (force || !tagsEdit.activeFocus) tagsEdit.text = (it.tags || []).join(", ")
+                        var title = it.title || ""
+                        var notes = it.notes || ""
+                        var who = it.who || ""
+                        var tags = (it.tags || []).join(", ")
+                        if (force || titleEdit.text === filledTitle) { titleEdit.text = title; filledTitle = title }
+                        if (force || notesEdit.text === filledNotes) { notesEdit.text = notes; filledNotes = notes }
+                        if (force || whoEdit.text === filledWho) { whoEdit.text = who; filledWho = who }
+                        if (force || tagsEdit.text === filledTags) { tagsEdit.text = tags; filledTags = tags }
                     }
                     // What was typed and not yet saved, saved to the item it was typed for.
                     function saveTo(it) {
                         if (!it || !it.id) return
                         var p = {}, n = 0
-                        if (titleEdit.text.trim() !== "" && titleEdit.text !== it.title) { p.title = titleEdit.text; n++ }
-                        if (notesEdit.text !== (it.notes || "")) { p.notes = notesEdit.text; n++ }
-                        if (whoEdit.text !== (it.who || "")) { p.who = whoEdit.text.trim(); n++ }
-                        if (tagsEdit.text !== (it.tags || []).join(", ")) { p.tags = tagsEdit.text.split(","); n++ }
+                        if (titleEdit.text !== filledTitle && titleEdit.text.trim() !== "") { p.title = titleEdit.text; n++ }
+                        if (notesEdit.text !== filledNotes) { p.notes = notesEdit.text; n++ }
+                        if (whoEdit.text !== filledWho) { p.who = whoEdit.text.trim(); n++ }
+                        if (tagsEdit.text !== filledTags) { p.tags = tagsEdit.text.split(","); n++ }
                         if (n) root.write("PATCH", "/items/" + it.id, p)
+                    }
+                    function commit(field, patch) {
+                        if (!it || !it.id) return
+                        var d = root.write("PATCH", "/items/" + it.id, patch)
+                        if (!d) return
+                        if (field === "title") filledTitle = titleEdit.text
+                        else if (field === "notes") filledNotes = notesEdit.text
+                        else if (field === "who") filledWho = whoEdit.text
+                        else if (field === "tags") filledTags = tagsEdit.text
+                        if (!d.waiting) fill(it, false)
                     }
                     Component.onCompleted: { shownId = root.selectedId; fill(it, true) }
                     // A change to the shown item, from anyone: fields not being typed in follow it.
@@ -1210,7 +1229,7 @@ Item {
                         Layout.fillWidth: true
                         color: root.provisional(detail.it) ? cAsh : cBone; font.pixelSize: 19; wrapMode: TextInput.Wrap
                         font.italic: root.provisional(detail.it)
-                        onEditingFinished: if (text.trim() !== "" && text !== detail.it.title) root.write("PATCH", "/items/" + detail.it.id, { title: text })
+                        onEditingFinished: if (text !== detail.filledTitle && text.trim() !== "") detail.commit("title", { title: text })
                     }
                     Text {
                         objectName: "itemNaming"
@@ -1320,14 +1339,14 @@ Item {
                         TextInput {
                             id: whoEdit
                             Layout.fillWidth: true; color: cBone; font.pixelSize: 13
-                            onEditingFinished: if (text !== (detail.it.who || "")) root.write("PATCH", "/items/" + detail.it.id, { who: text.trim() })
+                            onEditingFinished: if (text !== detail.filledWho) detail.commit("who", { who: text.trim() })
                             Text { visible: !parent.text; text: "anyone"; color: cLine; font.pixelSize: 12 }
                         }
                         Text { text: "tags"; color: cAsh; font.pixelSize: 12 }
                         TextInput {
                             id: tagsEdit
                             Layout.fillWidth: true; color: cBone; font.pixelSize: 13
-                            onEditingFinished: if (text !== (detail.it.tags || []).join(", ")) root.write("PATCH", "/items/" + detail.it.id, { tags: text.split(",") })
+                            onEditingFinished: if (text !== detail.filledTags) detail.commit("tags", { tags: text.split(",") })
                         }
                     }
                     TextEdit {
@@ -1335,7 +1354,7 @@ Item {
                         objectName: "itemNotes"
                         Layout.fillWidth: true
                         color: cBone; font.pixelSize: 13; wrapMode: TextEdit.Wrap
-                        onActiveFocusChanged: if (!activeFocus && text !== (detail.it.notes || "")) root.write("PATCH", "/items/" + detail.it.id, { notes: text })
+                        onActiveFocusChanged: if (!activeFocus && text !== detail.filledNotes) detail.commit("notes", { notes: text })
                         Text { visible: !parent.text; text: "Notes"; color: cLine; font.pixelSize: 13 }
                     }
 

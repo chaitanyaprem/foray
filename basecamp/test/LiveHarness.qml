@@ -128,6 +128,12 @@ Item {
         notes.focus = false
         other(o, { notes: "from the phone" })
         check("unsaved: a field not typed in follows the item", notes.text === "from the phone", notes.text)
+        // Focused but nothing typed: a remote change is followed and not overwritten on blur.
+        view.selectedId = a.id
+        notes.forceActiveFocus()
+        other(a, { notes: "PHONE WROTE THIS" })
+        notes.focus = false
+        check("unsaved: focused untouched field does not overwrite a remote edit", top.served(a.id).notes === "PHONE WROTE THIS" && notes.text === "PHONE WROTE THIS", top.served(a.id).notes + " / " + notes.text)
     }
 
     // Capture first, More…, provisional titles, and the date chips and calendar.
