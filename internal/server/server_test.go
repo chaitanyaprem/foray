@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -543,6 +544,43 @@ func TestRenameList(t *testing.T) {
 	if _, l := f.call(t, f.office, "GET", "/v1/lists/weekend-trip", nil, nil); l["list"].(map[string]any)["title"] != "Hory v září" {
 		t.Fatalf("a refused rename changed the title: %v", l["list"])
 	}
+}
+
+func TestRenameListConcurrent(t *testing.T) {
+	f := newFixture(t)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := range 40 {
+			code, _ := f.call(t, f.home, "PATCH", "/v1/lists/home", map[string]any{"title": fmt.Sprintf("Home %d", i)}, nil)
+			if code != http.StatusOK {
+				t.Errorf("PATCH /v1/lists/home: %d", code)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 40 {
+			code, _ := f.call(t, f.home, "GET", "/v1/lists", nil, nil)
+			if code != http.StatusOK {
+				t.Errorf("GET /v1/lists: %d", code)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 20 {
+			code, _ := f.call(t, f.home, "POST", "/v1/lists/home/items", map[string]any{"title": fmt.Sprintf("Item %d", i)}, nil)
+			if code != http.StatusCreated {
+				t.Errorf("POST /v1/lists/home/items: %d", code)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func TestAListNeedsAKnownCallerAFreeNameAndAMesh(t *testing.T) {
