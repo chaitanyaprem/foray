@@ -189,3 +189,40 @@ func TestTheSummaryKnowsWhoWroteIt(t *testing.T) {
 		t.Fatal("a summary past the limit was kept")
 	}
 }
+
+func TestImportAndMarkMoved(t *testing.T) {
+	src, _ := open(t)
+	dst, _ := open(t)
+	a, _ := src.Add("phone.home", New{Title: "Buy winter tires", Notes: "205/55 R16", Due: "2026-11-01", Who: "Alex", Tags: []string{"car"}})
+	sum := "Check local shops"
+	a, _ = src.Update("foray-home", a.ID, Patch{Summary: &sum})
+	a, _ = src.Comment("phone.home", a.ID, "Ask Marek too")
+	a, _ = src.SetHelp("foray-home", a.ID, Help{Task: "k11/research:1", Worker: "k11/research", Kind: "compare", State: "completed", Answer: "Shop A is cheapest"})
+
+	moved, err := dst.Import("phone.home", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved.ID != a.ID || moved.Title != a.Title || moved.Notes != a.Notes || moved.Summary != sum || moved.SummaryBy != "foray-home" ||
+		moved.Due != "2026-11-01" || moved.Who != "Alex" || len(moved.Tags) != 1 || len(moved.Help) != 1 || moved.AddedBy != "phone.home" ||
+		!moved.Created.Equal(a.Created) {
+		t.Fatalf("import lost fields: %+v", moved)
+	}
+	if len(moved.Comments) != 1 || moved.Comments[0].Text != "Ask Marek too" {
+		t.Fatalf("import comments: %+v", moved.Comments)
+	}
+
+	// Importing again with the same ID allocates a fresh ID instead of overwriting.
+	dup, err := dst.Import("phone.home", a)
+	if err != nil || dup.ID == a.ID {
+		t.Fatalf("expected fresh ID on collision, got %+v %v", dup, err)
+	}
+
+	dropped, err := src.MarkMoved("phone.home", a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dropped.State != Dropped || len(dropped.Comments) != 1 {
+		t.Fatalf("mark moved: %+v", dropped)
+	}
+}

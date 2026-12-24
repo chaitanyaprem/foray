@@ -252,6 +252,25 @@ Item {
         root.lists = ls
         findLists()
     }
+    function moveTargets() {
+        var out = []
+        if (current === null) return out
+        for (var i = 0; i < lists.length; i++) {
+            var l = lists[i]
+            if (l.address === current.address && l.mesh === current.mesh && l.name !== current.name) out.push(l)
+        }
+        return out
+    }
+    function moveItem(id, target) {
+        if (current === null || !target) return false
+        var d = sendKeyed(current.address, "POST", listPath("/items/" + id + "/move"), JSON.stringify({ to: target.name }), newKey())
+        if (!d || d.error) { root.said = d ? explain(d.error) : "no answer"; return false }
+        root.selectedId = ""
+        root.said = "moved to " + (target.title || target.name)
+        reloadList()
+        findLists()
+        return true
+    }
 
     function openList(l) {
         // Unselected first: what was typed on the open item is saved to the list it is in.
@@ -1312,9 +1331,50 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
+                            visible: detail.it.state !== "dropped" && root.moveTargets().length > 0
+                            text: moveBox.open ? "cancel move" : "move"
+                            color: cSky; font.pixelSize: 11; Layout.rightMargin: 10
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                        onClicked: moveBox.open = !moveBox.open }
+                        }
+                        Text {
                             text: "copy reference"; color: cSky; font.pixelSize: 11
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                         onClicked: { root.copyText(root.itemRef(detail.it)); root.said = "copied a reference to “" + detail.it.title + "” — give it to an agent" } }
+                        }
+                    }
+
+                    // Move to another list on the same machine and mesh.
+                    Rectangle {
+                        id: moveBox
+                        property bool open: false
+                        Layout.fillWidth: true
+                        visible: open && detail.it.state !== "dropped"
+                        implicitHeight: moveCol.implicitHeight + 16
+                        radius: 8; color: cRaised; border.color: cLine
+                        Connections {
+                            target: detail
+                            function onItChanged() { moveBox.open = false }
+                        }
+                        ColumnLayout {
+                            id: moveCol
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                            anchors.margins: 8
+                            spacing: 6
+                            Text { text: "Move to another list"; color: cAsh; font.pixelSize: 11 }
+                            Flow {
+                                Layout.fillWidth: true; spacing: 8
+                                Repeater {
+                                    model: moveBox.open ? root.moveTargets() : []
+                                    delegate: Rectangle {
+                                        radius: 12; implicitHeight: 26; implicitWidth: mvLabel.implicitWidth + 22
+                                        color: "transparent"; border.color: cPhosphor
+                                        Text { id: mvLabel; anchors.centerIn: parent; text: modelData.title || modelData.name; color: cBone; font.pixelSize: 12 }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                                                    onClicked: if (root.moveItem(detail.it.id, modelData)) moveBox.open = false }
+                                    }
+                                }
+                            }
                         }
                     }
 

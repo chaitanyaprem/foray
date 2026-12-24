@@ -718,3 +718,75 @@ func TestAnItemWithoutATitleIsNamedByTheSession(t *testing.T) {
 		t.Fatalf("an empty item: %d", code)
 	}
 }
+
+func TestMoveItemBetweenListsOnSameMesh(t *testing.T) {
+	f := newFixture(t)
+	// Create a second list on the home mesh and one on the office mesh.
+	if code, _ := f.call(t, f.home, "POST", "/v1/lists", map[string]any{"title": "Errands"}, nil); code != 201 {
+		t.Fatalf("create errands: %d", code)
+	}
+	if code, _ := f.call(t, f.office, "POST", "/v1/lists", map[string]any{"title": "Work"}, nil); code != 201 {
+		t.Fatalf("create work: %d", code)
+	}
+
+	// Add a rich item on home.
+	_, it := f.call(t, f.home, "POST", "/v1/lists/home/items", store.New{
+		Title: "Buy winter tires", Notes: "205/55 R16", Due: "2026-11-01", Who: "Alex", Tags: []string{"car"},
+	}, nil)
+	id := it["id"].(string)
+	f.call(t, f.local, "PATCH", "/v1/lists/home/items/"+id, map[string]string{"summary": "**Shop A** is cheapest"}, map[string]string{AsHeader: "foray-home"})
+	f.call(t, f.home, "POST", "/v1/lists/home/items/"+id+"/comments", map[string]string{"text": "Before snow"}, nil)
+	f.call(t, f.local, "POST", "/v1/lists/home/items/"+id+"/help", store.Help{
+		Task: "k11/research:1", Worker: "k11/research", Kind: "compare", State: "completed", Answer: "Shop A",
+	}, map[string]string{AsHeader: "foray-home"})
+	f.told() // drain prior notifications
+
+	// The list's assistant cannot move items (people only).
+	if code, _ := f.call(t, f.local, "POST", "/v1/lists/home/items/"+id+"/move", map[string]string{"to": "errands"}, map[string]string{AsHeader: "foray-home"}); code != 403 {
+		t.Fatalf("assistant moved an item: %d", code)
+	}
+	// Moving to the same list is rejected.
+	if code, _ := f.call(t, f.home, "POST", "/v1/lists/home/items/"+id+"/move", map[string]string{"to": "home"}, nil); code != 400 {
+		t.Fatalf("move to same list: %d", code)
+	}
+	// Moving across meshes is rejected (both from the mesh and from loopback).
+	if code, _ := f.call(t, f.home, "POST", "/v1/lists/home/items/"+id+"/move", map[string]string{"to": "work"}, nil); code != 404 {
+		t.Fatalf("cross-mesh move from mesh: %d", code)
+	}
+	if code, _ := f.call(t, f.local, "POST", "/v1/lists/home/items/"+id+"/move", map[string]string{"to": "work"}, nil); code != 404 {
+		t.Fatalf("cross-mesh move from loopback: %d", code)
+	}
+
+	// Move from home to errands with an Idempotency-Key.
+	hdr := map[string]string{"Idempotency-Key": "move-1"}
+	code, res := f.call(t, f.home, "POST", "/v1/lists/home/items/"+id+"/move", map[string]string{"to": "errands"}, hdr)
+	if code != 200 {
+		t.Fatalf("move: %d %v", code, res)
+	}
+	from := res["from"].(map[string]any)
+	to := res["to"].(map[string]any)
+	if from["state"] != store.Dropped {
+		t.Fatalf("source not dropped: %v", from)
+	}
+	if to["id"] != id || to["title"] != "Buy winter tires" || to["notes"] != "205/55 R16" ||
+		to["summary"] != "**Shop A** is cheapest" || to["summary_by"] != "foray-home" ||
+		to["due"] != "2026-11-01" || to["who"] != "Alex" || to["state"] != store.Open {
+		t.Fatalf("destination lost fields: %v", to)
+	}
+	if len(to["help"].([]any)) != 1 || len(to["comments"].([]any)) != 1 {
+		t.Fatalf("destination help/comments: %v", to)
+	}
+	if told := f.told(); len(told) != 1 || !strings.Contains(told[0], "moved") || !strings.Contains(told[0], "errands") {
+		t.Fatalf("source session not notified: %v", told)
+	}
+
+	// Replaying with the same Idempotency-Key does not duplicate the item.
+	code2, res2 := f.call(t, f.home, "POST", "/v1/lists/home/items/"+id+"/move", map[string]string{"to": "errands"}, hdr)
+	if code2 != 200 || res2["to"].(map[string]any)["id"] != id {
+		t.Fatalf("idempotent replay: %d %v", code2, res2)
+	}
+	_, errands := f.call(t, f.home, "GET", "/v1/lists/errands", nil, nil)
+	if len(errands["items"].([]any)) != 1 {
+		t.Fatalf("expected 1 item on errands, got %v", errands["items"])
+	}
+}

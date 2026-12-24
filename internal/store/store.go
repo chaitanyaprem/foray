@@ -444,6 +444,37 @@ func (l *List) Comment(by, id, text string) (Item, error) {
 	return l.write(by, "comment", it)
 }
 
+// Import adds an existing item (for example, moved from another list) keeping
+// its notes, summary, comments, help and timestamps. Its ID is kept when free
+// on this list; otherwise a fresh ID is assigned.
+func (l *List) Import(by string, src Item) (Item, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	it := clone(src)
+	if it.ID == "" {
+		it.ID = l.newID()
+	} else if _, taken := l.items[it.ID]; taken {
+		it.ID = l.newID()
+	}
+	if it.Created.IsZero() {
+		it.Created = l.now().UTC()
+	}
+	return l.write(by, "add", it)
+}
+
+// MarkMoved marks an item dropped after it has been moved to another list.
+func (l *List) MarkMoved(by, id string) (Item, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cur, ok := l.items[id]
+	if !ok {
+		return Item{}, fmt.Errorf("no item %q", id)
+	}
+	it := clone(*cur)
+	it.State = Dropped
+	return l.write(by, "update", it)
+}
+
 // SetHelp records a help request, or its progress: one entry per task.
 func (l *List) SetHelp(by, id string, h Help) (Item, error) {
 	if h.Task == "" {
