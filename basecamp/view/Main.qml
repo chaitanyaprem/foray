@@ -231,13 +231,33 @@ Item {
     // What the household tells its assistant about itself (GET .../context).
     property var context: ({})
     property bool editingContext: false
+    property bool renamingList: false
 
     function listPath(sub) { return "/v1/lists/" + encodeURIComponent(current.name) + (sub || "") }
+    function renameList(t) {
+        if (current === null) return
+        t = String(t).trim()
+        if (t === "") return
+        var d = call("foray_core", "send", [current.address, "PATCH", listPath(""), JSON.stringify({ title: t })])
+        if (!d || d.error) { root.said = d ? d.error : "no answer"; return }
+        root.said = ""
+        root.renamingList = false
+        renameListTitle.text = ""
+        // A copy, so the title binding fires; the name (its id) never changes.
+        var c = Object.assign({}, current, { title: d.title || t })
+        root.current = c
+        var ls = root.lists.slice()
+        for (var i = 0; i < ls.length; i++)
+            if (ls[i].key === c.key) ls[i] = Object.assign({}, ls[i], { title: c.title })
+        root.lists = ls
+        findLists()
+    }
 
     function openList(l) {
         // Unselected first: what was typed on the open item is saved to the list it is in.
         root.selectedId = ""
         root.current = l
+        root.renamingList = false
         call("foray_core", "setPref", ["last_list", l.key])
         // As last read, at once; then only what changed since.
         var k = root.kept[l.key]
@@ -875,6 +895,17 @@ Item {
                 Text { text: root.current ? root.current.title : ""; color: cBone; font.pixelSize: 22 }
                 Item { Layout.fillWidth: true }
                 Text {
+                    text: "rename"
+                    color: cSky; font.pixelSize: 12
+                    MouseArea {
+                        anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.renamingList = !root.renamingList
+                            renameListTitle.text = root.current ? (root.current.title || "") : ""
+                        }
+                    }
+                }
+                Text {
                     visible: root.current !== null && root.current.session !== ""
                     text: (root.context.place || root.context.notes) ? "about us" : "tell the assistant about you"
                     color: (root.context.place || root.context.notes) ? cSky : cAmber; font.pixelSize: 12
@@ -896,6 +927,38 @@ Item {
                     visible: root.pendingSuggestions > 0
                     text: root.pendingSuggestions + " suggestion" + (root.pendingSuggestions > 1 ? "s" : "") + " with the assistant"
                     color: cViolet; font.pixelSize: 11
+                }
+            }
+
+            ColumnLayout {
+                visible: root.renamingList
+                Layout.fillWidth: true
+                spacing: 6
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 36; radius: 8
+                    color: cPanel; border.color: renameListTitle.activeFocus ? cPhosphor : cLine
+                    TextInput {
+                        id: renameListTitle
+                        objectName: "renameListTitle"
+                        anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
+                        color: cBone; font.pixelSize: 14; clip: true
+                        verticalAlignment: TextInput.AlignVCenter
+                        onAccepted: root.renameList(text)
+                        Text { visible: !parent.text; text: "New title"; color: cAsh; font.pixelSize: 14; anchors.verticalCenter: parent.verticalCenter }
+                    }
+                }
+                RowLayout {
+                    Text {
+                        text: "save"
+                        color: renameListTitle.text.trim() !== "" ? cPhosphor : cAsh; font.pixelSize: 12
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.renameList(renameListTitle.text) }
+                    }
+                    Text {
+                        text: "cancel"
+                        color: cAsh; font.pixelSize: 12
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { root.renamingList = false; renameListTitle.text = "" } }
+                    }
                 }
             }
 

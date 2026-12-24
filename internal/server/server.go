@@ -172,6 +172,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/whoami", s.whoami)
 	mux.HandleFunc("GET /v1/lists", s.getLists)
 	mux.HandleFunc("POST /v1/lists", s.createList)
+	mux.HandleFunc("PATCH /v1/lists/{list}", s.withWriter(s.renameList))
 	mux.HandleFunc("GET /v1/lists/{list}", s.withList(s.getList))
 	mux.HandleFunc("GET /v1/lists/{list}/changes", s.withList(s.changes))
 	mux.HandleFunc("GET /v1/lists/{list}/pair", s.withList(s.pair))
@@ -226,18 +227,29 @@ type listInfo struct {
 	AssistantError string `json:"assistant_error,omitempty"`
 }
 
-func info(l *list) listInfo {
+// conf returns a copy of l's config taken under s.mu.
+func (s *Server) conf(l *list) ListConfig {
+	s.mu.Lock()
+	c := l.conf
+	c.SuggestFrom = append([]string(nil), l.conf.SuggestFrom...)
+	s.mu.Unlock()
+	return c
+}
+
+func info(l *list, c ListConfig) listInfo {
 	counts := map[string]int{}
 	for _, it := range l.store.Items() {
 		counts[it.State]++
 	}
-	title := l.conf.Title
+	title := c.Title
 	if title == "" {
-		title = l.conf.Name
+		title = c.Name
 	}
-	return listInfo{Name: l.conf.Name, Title: title, Mesh: l.conf.Mesh, Session: l.conf.Session,
+	return listInfo{Name: c.Name, Title: title, Mesh: c.Mesh, Session: c.Session,
 		Seq: l.store.Seq(), Counts: counts}
 }
+
+func (s *Server) info(l *list) listInfo { return info(l, s.conf(l)) }
 
 // whoami is what this service calls the caller, and whether it may write:
 // an app tells "you" from somebody else by it, and says up front that a
@@ -259,7 +271,7 @@ func (s *Server) getLists(w http.ResponseWriter, r *http.Request) {
 	out := []listInfo{}
 	for _, n := range names {
 		if l, ok := s.visible(r, n); ok {
-			out = append(out, info(l))
+			out = append(out, s.info(l))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"lists": out, "machine": s.Self()})
@@ -330,13 +342,15 @@ func (s *Server) createList(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	if l, dup := s.lists[name]; dup {
+		c := l.conf
 		s.mu.Unlock()
 		// The same list asked for again — a retry whose answer was lost, or
 		// two people starting "Nákup" at once — is that list, not a refusal:
 		// the phone sends no Idempotency-Key here, and saw "already a list"
-		// for the one it had just made.
-		if l.conf.Mesh == mesh && l.conf.Title == title {
-			writeJSON(w, http.StatusOK, info(l))
+		// for the one it had just made. Once the list is renamed, that retry
+		// no longer matches and gets 409: by then the list is long made.
+		if c.Mesh == mesh && c.Title == title {
+			writeJSON(w, http.StatusOK, info(l, c))
 			return
 		}
 		fail(w, http.StatusConflict, fmt.Errorf("there is a list called %q already", name))
@@ -363,13 +377,68 @@ func (s *Server) createList(w http.ResponseWriter, r *http.Request) {
 	if a.Assistant {
 		if err := s.assistant(l, by); err != nil {
 			// The list stands; its assistant can be asked for again.
-			li := info(l)
+			li := s.info(l)
 			li.AssistantError = err.Error()
 			writeJSON(w, http.StatusCreated, li)
 			return
 		}
 	}
-	writeJSON(w, http.StatusCreated, info(l))
+	writeJSON(w, http.StatusCreated, s.info(l))
+}
+
+// renameList changes a list's title. Titles are display-only: the name is
+// the id, in data files, links, pairing and the assistant's session, and
+// never changes.
+func (s *Server) renameList(w http.ResponseWriter, r *http.Request, l *list, by string) {
+	var a struct {
+		Title string
+		Name  *string
+	}
+	if !decode(w, r, &a) {
+		return
+	}
+	if a.Name != nil && *a.Name != l.conf.Name {
+		fail(w, http.StatusBadRequest, errors.New("a list's name does not change"))
+		return
+	}
+	title := strings.TrimSpace(a.Title)
+	if title == "" {
+		fail(w, http.StatusBadRequest, errors.New("a list needs a title"))
+		return
+	}
+	if len(title) > 80 {
+		fail(w, http.StatusBadRequest, errors.New("a title is up to 80 characters"))
+		return
+	}
+	s.mu.Lock()
+	old := l.conf.Title
+	if old == title {
+		c := l.conf
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, info(l, c))
+		return
+	}
+	l.conf.Title = title
+	idx := -1
+	for i := range s.cfg.Lists {
+		if s.cfg.Lists[i].Name == l.conf.Name {
+			idx = i
+			s.cfg.Lists[i].Title = title
+		}
+	}
+	if err := s.cfg.Save(s.cfgPath); err != nil {
+		l.conf.Title = old
+		if idx >= 0 {
+			s.cfg.Lists[idx].Title = old
+		}
+		s.mu.Unlock()
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	c := l.conf
+	s.mu.Unlock()
+	s.log.Info("list renamed", "list", l.conf.Name, "from", old, "to", title, "by", by)
+	writeJSON(w, http.StatusOK, info(l, c))
 }
 
 // mayAssist: this machine, or a device the config names as an owner.
@@ -405,7 +474,7 @@ func (s *Server) giveAssistant(w http.ResponseWriter, r *http.Request, l *list, 
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, info(l))
+	writeJSON(w, http.StatusOK, s.info(l))
 }
 
 // assistant sets up the list's assistant on this machine: its folder, the
@@ -417,13 +486,14 @@ func (s *Server) assistant(l *list, by string) error {
 		return fmt.Errorf("the assistant's folder: %w", err)
 	}
 	sock := s.Assist.Socket(name)
+	session := "foray-" + name
 	s.mu.Lock()
 	had := l.conf.Socket == sock
 	l.conf.Socket = sock
-	l.conf.Session = "foray-" + name
+	l.conf.Session = session
 	for i := range s.cfg.Lists {
 		if s.cfg.Lists[i].Name == name {
-			s.cfg.Lists[i].Socket, s.cfg.Lists[i].Session = sock, l.conf.Session
+			s.cfg.Lists[i].Socket, s.cfg.Lists[i].Session = sock, session
 		}
 	}
 	err := s.cfg.Save(s.cfgPath)
@@ -439,7 +509,7 @@ func (s *Server) assistant(l *list, by string) error {
 	if err := s.Assist.Start(name, l.conf.Mesh); err != nil {
 		return err
 	}
-	s.log.Info("assistant set up", "list", name, "session", l.conf.Session, "by", by)
+	s.log.Info("assistant set up", "list", name, "session", session, "by", by)
 	return nil
 }
 
@@ -491,9 +561,10 @@ func (s *Server) getList(w http.ResponseWriter, r *http.Request, l *list, _ stri
 	}
 	s.mu.Lock()
 	asks := append([]Ask(nil), l.asks...)
+	c := l.conf
 	allowed := append([]string(nil), l.conf.SuggestFrom...)
 	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"list": info(l), "items": l.store.Items(states...),
+	writeJSON(w, http.StatusOK, map[string]any{"list": info(l, c), "items": l.store.Items(states...),
 		"asks": asks, "suggest_from": allowed, "context": l.store.Context()})
 }
 
@@ -508,7 +579,7 @@ func (s *Server) getItem(w http.ResponseWriter, r *http.Request, l *list, _ stri
 	out := map[string]any{}
 	b, _ := json.Marshal(it)
 	json.Unmarshal(b, &out)
-	out["list"] = info(l)
+	out["list"] = s.info(l)
 	out["api"] = map[string]string{
 		"read":    "GET this address",
 		"update":  `PATCH this address, JSON with any of: title, notes, summary (markdown), state (open, waiting, done, dropped), due (2026-10-20), who, tags`,
@@ -526,7 +597,7 @@ func (s *Server) getContext(w http.ResponseWriter, r *http.Request, l *list, _ s
 // Only people change it: the session reads it, and a model that could
 // rewrite its own brief could be talked into rewriting it.
 func (s *Server) setContext(w http.ResponseWriter, r *http.Request, l *list, by string) {
-	if isSession(l, by) {
+	if s.isSession(l, by) {
 		fail(w, http.StatusForbidden, errors.New("the context is the people's to change; suggest a change in a comment"))
 		return
 	}
@@ -557,7 +628,7 @@ func (s *Server) setContext(w http.ResponseWriter, r *http.Request, l *list, by 
 // helper no list here has any more. What happened, per helper, is returned:
 // "accepting", "no longer accepting", or why not.
 func (s *Server) trustHelpers(l *list, before, after []store.Helper) map[string]string {
-	if s.Trust == nil || l.conf.Session == "" {
+	if s.Trust == nil || s.conf(l).Session == "" {
 		return nil
 	}
 	had := map[string]bool{}
@@ -656,13 +727,17 @@ func (s *Server) pair(w http.ResponseWriter, r *http.Request, l *list, _ string)
 
 // isSession is whether by is the list's own session, which is not told about
 // its own changes.
-func isSession(l *list, by string) bool { return l.conf.Session != "" && by == l.conf.Session }
+func (s *Server) isSession(l *list, by string) bool {
+	c := s.conf(l)
+	return c.Session != "" && by == c.Session
+}
 
 func (s *Server) tell(l *list, by, text string) {
-	if l.conf.Session == "" || isSession(l, by) {
+	c := s.conf(l)
+	if c.Session == "" || by == c.Session {
 		return
 	}
-	go s.Notify(l.conf, text)
+	go s.Notify(c, text)
 }
 
 func (s *Server) add(w http.ResponseWriter, r *http.Request, l *list, by string) {
@@ -693,7 +768,7 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request, l *list, by stri
 		return
 	}
 	before, _ := l.store.Get(r.PathValue("id"))
-	if p.Title != nil && l.conf.Session != "" && by == l.conf.Session {
+	if p.Title != nil && s.isSession(l, by) {
 		// The session names what was only provisionally titled; a title a
 		// person gave stays theirs, whatever the session sends.
 		if before.TitleBy != store.TitleAuto {
@@ -747,7 +822,7 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request, l *list, by string)
 			return
 		}
 	}
-	if l.conf.Session == "" {
+	if s.conf(l).Session == "" {
 		fail(w, http.StatusConflict, errors.New("this list has no session to ask"))
 		return
 	}
@@ -873,9 +948,10 @@ func (s *Server) allow(w http.ResponseWriter, r *http.Request, l *list, by strin
 		l.conf.SuggestFrom = append(l.conf.SuggestFrom, from)
 	}
 	s.dropAsk(l, from)
+	allowed := append([]string(nil), l.conf.SuggestFrom...)
 	for i := range s.cfg.Lists {
 		if s.cfg.Lists[i].Name == l.conf.Name {
-			s.cfg.Lists[i].SuggestFrom = append([]string(nil), l.conf.SuggestFrom...)
+			s.cfg.Lists[i].SuggestFrom = append([]string(nil), allowed...)
 		}
 	}
 	err := s.cfg.Save(s.cfgPath)
@@ -885,7 +961,7 @@ func (s *Server) allow(w http.ResponseWriter, r *http.Request, l *list, by strin
 		return
 	}
 	s.log.Info("suggestions allowed", "list", l.conf.Name, "from", from, "by", by)
-	writeJSON(w, http.StatusOK, map[string]any{"suggest_from": l.conf.SuggestFrom})
+	writeJSON(w, http.StatusOK, map[string]any{"suggest_from": allowed})
 }
 
 func (s *Server) ignore(w http.ResponseWriter, r *http.Request, l *list, _ string) {

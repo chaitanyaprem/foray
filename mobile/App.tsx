@@ -91,6 +91,9 @@ function Main() {
   // answers, so one that is off doesn't hold up the others (docs/design.md §7.1).
   const shown = useRef<Found[]>([]);
   const show = useCallback((fs: Found[]) => { shown.current = fs; setFound(fs); store.setFound(fs); }, []);
+  const updateList = useCallback((base: string, info: ListInfo) => {
+    show(shown.current.map((f) => (f.base === base && f.list.name === info.name ? { ...f, list: { ...f.list, ...info } } : f)));
+  }, [show]);
   const countUnsent = useCallback(() => store.outbox().then((ops) => {
     const c: Record<string, number> = {};
     for (const o of ops) c[o.base + "|" + o.list] = (c[o.base + "|" + o.list] || 0) + 1;
@@ -169,7 +172,8 @@ function Main() {
 
   if (machines === null) return <View style={{ flex: 1 }} />;
   if (open) return <ListScreen key={open.base + "|" + open.list.name + "|" + (openItem || "") + "|" + (open.draft ? "s" : "")} base={open.base} info={open.list} initialItem={openItem}
-    initialDraft={open.draft} onBack={() => { setOpen(null); setOpenItem(null); refresh(); }} />;
+    initialDraft={open.draft} onBack={() => { setOpen(null); setOpenItem(null); refresh(); }}
+    onRenamed={(info) => { setOpen((o) => (o ? { ...o, list: info } : o)); updateList(open.base, info); }} />;
 
   const byMesh = new Map<string, Found[]>();
   for (const f of found) { const k = f.list.mesh; (byMesh.get(k) || byMesh.set(k, []).get(k)!).push(f); }
@@ -353,7 +357,7 @@ function Settings({ onClose }: { onClose: () => void }) {
 }
 
 // ── one list ─────────────────────────────────────────────────────────────────
-function ListScreen({ base, info, initialItem, initialDraft, onBack }: { base: string; info: ListInfo; initialItem: string | null; initialDraft?: string; onBack: () => void }) {
+function ListScreen({ base, info, initialItem, initialDraft, onBack, onRenamed }: { base: string; info: ListInfo; initialItem: string | null; initialDraft?: string; onBack: () => void; onRenamed: (info: ListInfo) => void }) {
   const [list, setList] = useState<ListInfo>(info);
   const [items, setItems] = useState<Item[]>([]);
   const [asks, setAsks] = useState<{ from: string; title: string }[]>([]);
@@ -376,6 +380,9 @@ function ListScreen({ base, info, initialItem, initialDraft, onBack }: { base: s
   const [sel, setSel] = useState<string | null>(initialItem);
   const [ctx, setCtx] = useState<ListContext | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [newTitle, setNewTitle] = useState("");
+  const [renamingBusy, setRenamingBusy] = useState(false);
   const [away, setAway] = useState(false);   // the computer isn't answering: showing what the phone kept
   const [unsent, setUnsent] = useState<OutOp[]>([]);
   const seq = useRef(0);
@@ -479,6 +486,18 @@ function ListScreen({ base, info, initialItem, initialDraft, onBack }: { base: s
       Alert.alert("Couldn't do that", msg(e)); return false;
     }
   };
+  const renameTo = async () => {
+    const t = newTitle.trim();
+    if (!t || renamingBusy) return;
+    setRenamingBusy(true); setError("");
+    try {
+      const l = await api.renameList(base, list.name, t);
+      setList(l); onRenamed(l); setRenaming(false);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403) setReadOnly(true);
+      setError(msg(e));
+    } finally { setRenamingBusy(false); }
+  };
   const canAdd = !!draft.trim() || !!mTitle.trim();
   const addOne = async () => {
     const t = draft.trim(), title = mTitle.trim();
@@ -558,7 +577,11 @@ function ListScreen({ base, info, initialItem, initialDraft, onBack }: { base: s
       <View style={s.header}>
         <Pressable hitSlop={10} onPress={onBack}><Text style={s.headerLink}>‹ Lists</Text></Pressable>
         <View style={{ flex: 1, alignItems: "center" }}>
-          <Text style={[s.screenTitle, { flex: 0 }]} numberOfLines={1}>{list.title || list.name}</Text>
+          {readOnly ? <Text style={[s.screenTitle, { flex: 0 }]} numberOfLines={1}>{list.title || list.name}</Text> : (
+            <Pressable hitSlop={8} onPress={() => { setNewTitle(list.title || list.name); setRenaming(true); }}>
+              <Text style={[s.screenTitle, { flex: 0 }]} numberOfLines={1}>{list.title || list.name}</Text>
+            </Pressable>
+          )}
           <Pressable hitSlop={8} onPress={() => setAboutOpen(true)}>
             <Text style={{ fontFamily: MONO, fontSize: 13, color: hasContext(ctx) ? C.blue : C.warn }}>{hasContext(ctx) ? "About us" : "Tell the assistant about you"}</Text>
           </Pressable>
@@ -567,6 +590,15 @@ function ListScreen({ base, info, initialItem, initialDraft, onBack }: { base: s
           <Text style={[s.headerLink, { fontSize: 20 }]} accessibilityLabel="Sort and group">⇅</Text>
         </Pressable>
       </View>
+      {renaming && !readOnly && (
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center", paddingHorizontal: 16, paddingBottom: 8 }}>
+          <TextInput style={[s.input, { flex: 1 }]} value={newTitle} onChangeText={setNewTitle} maxLength={80} autoFocus onSubmitEditing={renameTo} />
+          <Pressable onPress={renameTo} disabled={renamingBusy || !newTitle.trim()} style={[s.primaryBtn, { paddingHorizontal: 14 }, (renamingBusy || !newTitle.trim()) && { opacity: 0.5 }]}>
+            <Text style={s.primaryBtnT}>{renamingBusy ? "Saving…" : "Save"}</Text>
+          </Pressable>
+          <Pressable hitSlop={8} onPress={() => { setRenaming(false); setError(""); }}><Text style={s.headerLink}>Cancel</Text></Pressable>
+        </View>
+      )}
       {!readOnly && (
         <View style={s.capture}>
           <View style={{ flexDirection: "row", gap: 8, alignItems: "flex-end" }}>

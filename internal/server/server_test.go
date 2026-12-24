@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -460,6 +461,126 @@ func TestAListIsMadeOnTheMeshAskedFrom(t *testing.T) {
 	if m := f.s.Meshes(); !m["office"] || !m["home"] {
 		t.Errorf("meshes: %v", m)
 	}
+}
+
+func TestRenameList(t *testing.T) {
+	f := newFixture(t)
+	code, out := f.call(t, f.office, "POST", "/v1/lists", map[string]any{"title": "Weekend trip!"}, nil)
+	if code != http.StatusCreated || out["name"] != "weekend-trip" {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	code, out = f.call(t, f.office, "PATCH", "/v1/lists/weekend-trip", map[string]any{"title": "Hory v září"}, nil)
+	if code != http.StatusOK || out["name"] != "weekend-trip" || out["title"] != "Hory v září" {
+		t.Fatalf("rename: %d %v", code, out)
+	}
+	_, ls := f.call(t, f.office, "GET", "/v1/lists", nil, nil)
+	found := false
+	for _, x := range ls["lists"].([]any) {
+		m := x.(map[string]any)
+		if m["name"] == "weekend-trip" {
+			found = true
+			if m["title"] != "Hory v září" {
+				t.Fatalf("GET /v1/lists shows the old title: %v", m["title"])
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the renamed list is not in GET /v1/lists")
+	}
+	cfg, err := LoadConfig(f.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := false
+	for _, lc := range cfg.Lists {
+		if lc.Name == "weekend-trip" {
+			saved = true
+			if lc.Title != "Hory v září" {
+				t.Fatalf("config title: %q", lc.Title)
+			}
+		}
+	}
+	if !saved {
+		t.Fatal("the list is missing from the config")
+	}
+	again, err := New(cfg, f.cfgPath, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(again.Handler())
+	ts.Config.ConnContext = ConnContext("office", false)
+	ts.Start()
+	t.Cleanup(ts.Close)
+	if code, got := f.call(t, ts, "GET", "/v1/lists/weekend-trip", nil, nil); code != http.StatusOK || got["list"].(map[string]any)["title"] != "Hory v září" {
+		t.Fatalf("after a restart: %d %v", code, got)
+	}
+
+	for _, c := range []struct {
+		body map[string]any
+		want int
+	}{
+		{map[string]any{"title": ""}, http.StatusBadRequest},
+		{map[string]any{"title": strings.Repeat("x", 81)}, http.StatusBadRequest},
+		{map[string]any{"title": "Nový", "name": "other"}, http.StatusBadRequest},
+	} {
+		if code, out := f.call(t, f.office, "PATCH", "/v1/lists/weekend-trip", c.body, nil); code != c.want {
+			t.Errorf("PATCH %v: %d %v, want %d", c.body, code, out, c.want)
+		}
+	}
+	// A caller the mesh does not know changes nothing.
+	f.mu.Lock()
+	f.callerOf = ""
+	f.mu.Unlock()
+	if code, _ := f.call(t, f.office, "PATCH", "/v1/lists/weekend-trip", map[string]any{"title": "Nope"}, nil); code != http.StatusForbidden {
+		t.Fatalf("an unnamed caller renamed the list: %d", code)
+	}
+	f.mu.Lock()
+	f.callerOf = "phone.home"
+	f.mu.Unlock()
+	// A list on another mesh is not there.
+	if code, _ := f.call(t, f.home, "PATCH", "/v1/lists/weekend-trip", map[string]any{"title": "Nope"}, nil); code != http.StatusNotFound {
+		t.Fatalf("another mesh renamed the list: %d", code)
+	}
+	if _, l := f.call(t, f.office, "GET", "/v1/lists/weekend-trip", nil, nil); l["list"].(map[string]any)["title"] != "Hory v září" {
+		t.Fatalf("a refused rename changed the title: %v", l["list"])
+	}
+}
+
+func TestRenameListConcurrent(t *testing.T) {
+	f := newFixture(t)
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := range 40 {
+			code, _ := f.call(t, f.home, "PATCH", "/v1/lists/home", map[string]any{"title": fmt.Sprintf("Home %d", i)}, nil)
+			if code != http.StatusOK {
+				t.Errorf("PATCH /v1/lists/home: %d", code)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 40 {
+			code, _ := f.call(t, f.home, "GET", "/v1/lists", nil, nil)
+			if code != http.StatusOK {
+				t.Errorf("GET /v1/lists: %d", code)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := range 20 {
+			code, _ := f.call(t, f.home, "POST", "/v1/lists/home/items", map[string]any{"title": fmt.Sprintf("Item %d", i)}, nil)
+			if code != http.StatusCreated {
+				t.Errorf("POST /v1/lists/home/items: %d", code)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func TestAListNeedsAKnownCallerAFreeNameAndAMesh(t *testing.T) {
