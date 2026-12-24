@@ -832,20 +832,18 @@ func (s *Server) move(w http.ResponseWriter, r *http.Request, l *list, by string
 		return
 	}
 	id := r.PathValue("id")
-	cur, ok := l.store.Get(id)
-	if !ok {
+	if _, ok := l.store.Get(id); !ok {
 		fail(w, http.StatusNotFound, fmt.Errorf("no item %q", id))
 		return
 	}
-	// Write the destination first so a crash mid-move never loses the item.
-	moved, err := dst.store.Import(by, cur)
+	dropped, moved, err := l.store.Move(by, id, dst.conf.Name, dst.store)
 	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
-		return
-	}
-	dropped, err := l.store.MarkMoved(by, cur.ID)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, err)
+		code := http.StatusInternalServerError
+		var cannot store.CannotMove
+		if errors.As(err, &cannot) {
+			code = http.StatusConflict
+		}
+		fail(w, code, err)
 		return
 	}
 	s.tell(dst, by, fmt.Sprintf("[foray %s] %s moved %q here from %s (item %s).", dst.conf.Name, by, moved.Title, l.conf.Name, moved.ID))
