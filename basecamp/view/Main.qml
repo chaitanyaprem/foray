@@ -1375,9 +1375,22 @@ Item {
                         implicitHeight: 36; radius: 8; color: cRaised; border.color: cLine
                         TextInput {
                             id: reply
+                            objectName: "itemReply"
                             anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
                             verticalAlignment: TextInput.AlignVCenter
                             color: cBone; font.pixelSize: 13; clip: true
+                            // An unsent note belongs to its item: picking another item keeps
+                            // it aside, and coming back brings it back.
+                            property var drafts: ({})
+                            property string draftFor: ""
+                            Connections {
+                                target: root
+                                function onSelectedIdChanged() {
+                                    if (reply.draftFor !== "") reply.drafts[reply.draftFor] = reply.text
+                                    reply.draftFor = root.selectedId
+                                    reply.text = reply.drafts[root.selectedId] || ""
+                                }
+                            }
                             onAccepted: if (text.trim() !== "") { root.write("POST", "/items/" + detail.it.id + "/comments", { text: text }); text = "" }
                             Text { visible: !parent.text; text: "Add a note or answer the assistant…"; color: cAsh; font.pixelSize: 13; anchors.verticalCenter: parent.verticalCenter }
                         }
