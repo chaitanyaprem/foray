@@ -113,8 +113,32 @@ Item {
     }
     function served(id) { return JSON.parse(top.http("GET", "/v1/lists/home/items/" + id)) }
 
+    // Words typed on an item and not yet saved are not lost.
+    function unsaved() {
+        var a = view.items[0], o = view.items[1], notes = find(view, "itemNotes")
+        var other = function (it, body) { top.http("PATCH", "/v1/lists/home/items/" + it.id, JSON.stringify(body), "", "phone.home"); view.pollChanges() }
+        view.selectedId = a.id
+        notes.forceActiveFocus()
+        notes.insert(notes.length, " — ask about the warranty")
+        other(o, { who: "Jana" })   // a phone changes another item while this one is typed in
+        check("unsaved: typing survives a change elsewhere in the list", notes.activeFocus && /ask about the warranty$/.test(notes.text), notes.activeFocus + " " + notes.text)
+        view.selectedId = o.id
+        check("unsaved: saved to its item when another is picked", /ask about the warranty$/.test(top.served(a.id).notes || ""), top.served(a.id).notes)
+        check("unsaved: the other item shows its own notes", notes.text === (top.served(o.id).notes || ""), notes.text)
+        notes.focus = false
+        other(o, { notes: "from the phone" })
+        check("unsaved: a field not typed in follows the item", notes.text === "from the phone", notes.text)
+        // Focused but nothing typed: a remote change is followed and not overwritten on blur.
+        view.selectedId = a.id
+        notes.forceActiveFocus()
+        other(a, { notes: "PHONE WROTE THIS" })
+        notes.focus = false
+        check("unsaved: focused untouched field does not overwrite a remote edit", top.served(a.id).notes === "PHONE WROTE THIS" && notes.text === "PHONE WROTE THIS", top.served(a.id).notes + " / " + notes.text)
+    }
+
     // Capture first, More…, provisional titles, and the date chips and calendar.
     function capture() {
+        top.unsaved()
         var box = find(view, "capture")
         // Words alone: sent as notes, no title; the service titles them for now.
         box.text = "winter tyres for the Octavia, 205/55 R16 — compare prices at the shops nearby"
